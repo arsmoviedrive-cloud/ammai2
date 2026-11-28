@@ -216,5 +216,7 @@ data class AmmaSettings(
     val showTranscript: Boolean = true,
     val avatarEngine: AmmaAvatarEngine = AmmaAvatarEngine.FIREBASE_MESH,
     val vertexAvatarSource: VertexAvatarSource = VertexAvatarSource.CUSTOM_MOTHER_PHOTO,
-    val prebuiltAvatarName: String = "THILAGAVATHI"
+    val prebuiltAvatarName: String = "THILAGAVATHI",
+    val autoCheckUpdates: Boolean = true,
+    val dismissedUpdateVersion: String? = null
 )

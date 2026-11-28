@@ -1,7 +1,9 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -70,6 +72,7 @@ import com.example.data.AvatarAnimationState
 import com.example.data.CallConnectionState
 import com.example.data.VertexAvatarSource
 import com.example.ui.components.AnimatedMotherAvatar
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.AvatarRenderer
 import com.example.ui.components.CallControlDock
 import com.example.ui.components.FaceCalibrationOverlay
@@ -80,6 +83,8 @@ import com.example.ui.components.TalkingTomModeSwitcher
 import com.example.ui.components.TalkingTomReactionEffectsLayer
 import com.example.ui.components.TalkingTomSideActionRail
 import com.example.ui.components.TranscriptOverlay
+import com.example.update.AppUpdateState
+import com.example.update.GitHubAppUpdateChecker
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import com.example.ui.theme.ConnectingAmber
@@ -168,6 +173,16 @@ fun AmmaConversationRoute(
         )
     }
 
+    val openVerifiedGitHubUpdateUrl: (String) -> Unit = { rawUrl ->
+        val safeUrl = GitHubAppUpdateChecker.sanitizeGitHubRepoUrl(rawUrl)
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
     AmmaConversationContent(
         uiState = uiState,
         animState = animState,
@@ -205,6 +220,10 @@ fun AmmaConversationRoute(
         onRestoreDefaultPortrait = viewModel::restoreDefaultPortrait,
         onUpdateExpressiveness = viewModel::updateExpressiveness,
         onToggleShowTranscript = viewModel::updateShowTranscript,
+        onToggleAutoCheckUpdates = viewModel::updateAutoCheckUpdates,
+        onCheckForUpdatesNow = { viewModel.checkForAppUpdates(userInitiated = true) },
+        onDismissUpdateDialog = viewModel::dismissUpdatePrompt,
+        onOpenUpdateUrl = openVerifiedGitHubUpdateUrl,
         onDismissError = viewModel::dismissError,
         modifier = modifier
     )
@@ -278,6 +297,10 @@ fun AmmaConversationContent(
     onRestoreDefaultPortrait: () -> Unit,
     onUpdateExpressiveness: (Float) -> Unit,
     onToggleShowTranscript: (Boolean) -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onCheckForUpdatesNow: () -> Unit = {},
+    onDismissUpdateDialog: () -> Unit = {},
+    onOpenUpdateUrl: (String) -> Unit = {},
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -493,7 +516,26 @@ fun AmmaConversationContent(
                 onRestoreDefaultPortrait = onRestoreDefaultPortrait,
                 onUpdateExpressiveness = onUpdateExpressiveness,
                 onToggleShowTranscript = onToggleShowTranscript,
+                currentVersion = uiState.currentVersionName,
+                updateState = uiState.updateState,
+                onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
+                onCheckForUpdatesNow = onCheckForUpdatesNow,
+                onOpenUpdateUrl = onOpenUpdateUrl,
                 onDismiss = onCloseSettings
+            )
+        }
+
+        // 5. Automatic GitHub Release Update Prompt (opens verified GitHub Release in browser)
+        val availableUpdate = uiState.updateState as? AppUpdateState.UpdateAvailable
+        if (availableUpdate != null && !availableUpdate.isDismissed) {
+            AppUpdateDialog(
+                currentVersion = availableUpdate.currentVersion,
+                updateInfo = availableUpdate.info,
+                onOpenGitHubUpdate = { safeUrl ->
+                    onOpenUpdateUrl(safeUrl)
+                    onDismissUpdateDialog()
+                },
+                onDismiss = onDismissUpdateDialog
             )
         }
     }

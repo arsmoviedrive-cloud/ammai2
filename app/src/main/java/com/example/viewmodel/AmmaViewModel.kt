@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.R
 import com.example.audio.AndroidLiveAudioEngine
 import com.example.audio.LiveAudioEngine
@@ -48,6 +49,10 @@ import com.example.live.LiveConnectOptions
 import com.example.live.LiveConversationGateway
 import com.example.live.LiveSessionEvent
 import com.example.live.VertexLiveConfig
+import com.example.update.AppUpdateCheckResult
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateState
+import com.example.update.GitHubAppUpdateChecker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -97,6 +102,8 @@ data class AmmaUiState(
     val latestVideoFrame: Bitmap? = null,
     val videoFlushSignal: Int = 0,
     val isVertexConfigured: Boolean = VertexLiveConfig().isConfigured,
+    val currentVersionName: String = BuildConfig.VERSION_NAME,
+    val updateState: AppUpdateState = AppUpdateState.Idle,
     val errorMessage: String? = null
 )
 
@@ -114,10 +121,13 @@ class AmmaViewModel(
     private val audioEngine: LiveAudioEngine,
     private val landmarkDetector: FacialLandmarkDetector = FacialLandmarkDetector(),
     private val visemeEngine: TamilVisemeEngine = TamilVisemeEngine(),
-    private val startAnimationLoopOnInit: Boolean = true
+    private val startAnimationLoopOnInit: Boolean = true,
+    private val updateChecker: AppUpdateChecker = GitHubAppUpdateChecker(),
+    private val currentVersionName: String = BuildConfig.VERSION_NAME,
+    private val autoCheckUpdatesOnInit: Boolean = startAnimationLoopOnInit
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(AmmaUiState())
+    private val _uiState = MutableStateFlow(AmmaUiState(currentVersionName = currentVersionName))
     val uiState: StateFlow<AmmaUiState> = _uiState.asStateFlow()
 
     private val _avatarAnimState = MutableStateFlow(AvatarAnimationState())
@@ -155,6 +165,8 @@ class AmmaViewModel(
     private var animationLoopJob: Job? = null
     private var liveEventsJob: Job? = null
     private var activeCallJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var hasAutoCheckedUpdates: Boolean = false
     private val transcriptIdSeq = AtomicLong(1L)
 
     // Internal smoothing state for the 60 FPS biomechanical controller
@@ -185,6 +197,10 @@ class AmmaViewModel(
                     _uiState.value.glbModelSource is GlbModelSource.Missing
                 ) {
                     refreshGlbModelSource(loaded.customGlbPath)
+                }
+                if (autoCheckUpdatesOnInit && loaded.autoCheckUpdates && !hasAutoCheckedUpdates) {
+                    hasAutoCheckedUpdates = true
+                    checkForAppUpdates(userInitiated = false)
                 }
             }
         }
@@ -968,6 +984,61 @@ class AmmaViewModel(
         }
     }
 
+    /**
+     * Checks https://github.com/arsmoviedrive-cloud/ammai2 for a newer release or version tag.
+     * When [userInitiated] is false (automatic launch check), respects a previously dismissed
+     * release tag so the dialog does not repeatedly interrupt the user.
+     */
+    fun checkForAppUpdates(userInitiated: Boolean = true) {
+        updateCheckJob?.cancel()
+        updateCheckJob = viewModelScope.launch {
+            _uiState.update { it.copy(updateState = AppUpdateState.Checking) }
+            val result = updateChecker.checkForUpdate(currentVersionName)
+            val dismissedTag = _uiState.value.settings.dismissedUpdateVersion
+            val newState = when (result) {
+                is AppUpdateCheckResult.UpdateAvailable -> {
+                    val alreadyDismissed = !userInitiated &&
+                        !dismissedTag.isNullOrBlank() &&
+                        dismissedTag.equals(result.info.versionTag, ignoreCase = true)
+                    AppUpdateState.UpdateAvailable(
+                        currentVersion = currentVersionName,
+                        info = result.info,
+                        isDismissed = alreadyDismissed
+                    )
+                }
+
+                is AppUpdateCheckResult.UpToDate ->
+                    AppUpdateState.UpToDate(currentVersionName)
+
+                is AppUpdateCheckResult.NoReleasesPublished ->
+                    AppUpdateState.NoReleasesPublished(currentVersionName)
+
+                is AppUpdateCheckResult.Failure ->
+                    AppUpdateState.Error(result.reason)
+            }
+            _uiState.update { it.copy(updateState = newState) }
+        }
+    }
+
+    fun dismissUpdatePrompt() {
+        val currentUpdate = _uiState.value.updateState as? AppUpdateState.UpdateAvailable ?: return
+        _uiState.update {
+            it.copy(updateState = currentUpdate.copy(isDismissed = true))
+        }
+        viewModelScope.launch {
+            settingsStore.updateDismissedUpdateVersion(currentUpdate.info.versionTag)
+        }
+    }
+
+    fun updateAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateAutoCheckUpdates(enabled)
+        }
+        if (enabled && _uiState.value.updateState is AppUpdateState.Idle) {
+            checkForAppUpdates(userInitiated = false)
+        }
+    }
+
     private fun handleBargeInFlush() {
         audioEngine.flushPlayback()
         tomEchoVadRecorder.reset()
@@ -1286,6 +1357,7 @@ class AmmaViewModel(
         animationLoopJob?.cancel()
         liveEventsJob?.cancel()
         activeCallJob?.cancel()
+        updateCheckJob?.cancel()
         audioEngine.stopAll()
         viewModelScope.launch { liveGateway.disconnect() }
     }

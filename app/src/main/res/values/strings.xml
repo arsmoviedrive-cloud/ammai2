@@ -95,4 +95,21 @@
     <string name="tom_phase_listening">Speak anything — Amma is listening to repeat you…</string>
     <string name="tom_phase_recording">Hearing your voice… pause to hear Amma repeat it!</string>
     <string name="tom_phase_repeating">Amma is repeating you (%1$s)!</string>
+
+    <string name="settings_updates_section">GitHub App Updates</string>
+    <string name="settings_auto_check_updates">Auto-check updates on launch</string>
+    <string name="update_dialog_title">New Update Available</string>
+    <string name="update_version_transition">v%1$s → %2$s</string>
+    <string name="update_apk_asset_available">Release package ready: %1$s</string>
+    <string name="update_source_repo_note">Verified source: %1$s</string>
+    <string name="update_action_open_github">Open GitHub Update</string>
+    <string name="update_action_later">Later</string>
+    <string name="update_action_check_now">Check Now</string>
+    <string name="update_action_get_update">Get Update</string>
+    <string name="update_action_releases">Releases</string>
+    <string name="update_status_idle">Automatically checks GitHub for newer releases on startup.</string>
+    <string name="update_status_checking">Checking GitHub for updates…</string>
+    <string name="update_status_up_to_date">You are up to date (v%1$s).</string>
+    <string name="update_status_available">Update %1$s is available on GitHub!</string>
+    <string name="update_status_no_releases">Connected to GitHub repository — no tagged releases published yet.</string>
 </resources>

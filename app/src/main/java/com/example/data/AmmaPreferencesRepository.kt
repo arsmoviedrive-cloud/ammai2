@@ -31,6 +31,8 @@ interface SettingsStore {
     suspend fun updateVertexAvatarSource(source: VertexAvatarSource)
     suspend fun updatePrebuiltAvatarName(name: String)
     suspend fun updateCustomGlbPath(filePath: String?)
+    suspend fun updateAutoCheckUpdates(enabled: Boolean) {}
+    suspend fun updateDismissedUpdateVersion(versionTag: String?) {}
 }
 
 class AmmaPreferencesRepository(
@@ -48,6 +50,8 @@ class AmmaPreferencesRepository(
         val AVATAR_ENGINE = stringPreferencesKey("avatar_engine_id")
         val VERTEX_AVATAR_SOURCE = stringPreferencesKey("vertex_avatar_source_id")
         val PREBUILT_AVATAR_NAME = stringPreferencesKey("prebuilt_avatar_name")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val DISMISSED_UPDATE_VERSION = stringPreferencesKey("dismissed_update_version")
 
         val LEFT_EYE_X = floatPreferencesKey("lm_left_eye_x")
         val LEFT_EYE_Y = floatPreferencesKey("lm_left_eye_y")
@@ -90,7 +94,9 @@ class AmmaPreferencesRepository(
             showTranscript = prefs[Keys.SHOW_TRANSCRIPT] ?: true,
             avatarEngine = AmmaAvatarEngine.fromId(prefs[Keys.AVATAR_ENGINE]),
             vertexAvatarSource = VertexAvatarSource.fromId(prefs[Keys.VERTEX_AVATAR_SOURCE]),
-            prebuiltAvatarName = prefs[Keys.PREBUILT_AVATAR_NAME]?.takeIf { it.isNotBlank() } ?: "THILAGAVATHI"
+            prebuiltAvatarName = prefs[Keys.PREBUILT_AVATAR_NAME]?.takeIf { it.isNotBlank() } ?: "THILAGAVATHI",
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            dismissedUpdateVersion = prefs[Keys.DISMISSED_UPDATE_VERSION]?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -149,6 +155,20 @@ class AmmaPreferencesRepository(
                 prefs.remove(Keys.CUSTOM_GLB_PATH)
             } else {
                 prefs[Keys.CUSTOM_GLB_PATH] = filePath
+            }
+        }
+    }
+
+    override suspend fun updateAutoCheckUpdates(enabled: Boolean) {
+        context.ammaDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    override suspend fun updateDismissedUpdateVersion(versionTag: String?) {
+        context.ammaDataStore.edit { prefs ->
+            if (versionTag.isNullOrBlank()) {
+                prefs.remove(Keys.DISMISSED_UPDATE_VERSION)
+            } else {
+                prefs[Keys.DISMISSED_UPDATE_VERSION] = versionTag.trim()
             }
         }
     }

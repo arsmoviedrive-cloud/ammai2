@@ -59,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.avatar.GlbModelSource
 import com.example.data.AmmaAvatarEngine
@@ -66,6 +67,7 @@ import com.example.data.AmmaLanguage
 import com.example.data.AmmaSettings
 import com.example.data.AmmaVoice
 import com.example.data.VertexAvatarSource
+import com.example.update.AppUpdateState
 import com.example.ui.theme.DeepSandalwood
 import com.example.ui.theme.HairlineOutline
 import com.example.ui.theme.JasmineCream
@@ -107,6 +109,11 @@ fun SettingsSheet(
     onRestoreDefaultPortrait: () -> Unit,
     onUpdateExpressiveness: (Float) -> Unit,
     onToggleShowTranscript: (Boolean) -> Unit,
+    currentVersion: String = BuildConfig.VERSION_NAME,
+    updateState: AppUpdateState = AppUpdateState.Idle,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onCheckForUpdatesNow: () -> Unit = {},
+    onOpenUpdateUrl: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
@@ -629,6 +636,18 @@ fun SettingsSheet(
                     modifier = Modifier.testTag("show_lipsync_debug_switch")
                 )
             }
+
+            HorizontalDivider(color = HairlineOutline)
+
+            // 4b. Automatic GitHub App Updates
+            AppUpdatesSettingsCard(
+                currentVersion = currentVersion,
+                autoCheckUpdates = settings.autoCheckUpdates,
+                updateState = updateState,
+                onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
+                onCheckForUpdatesNow = onCheckForUpdatesNow,
+                onOpenGitHubUrl = onOpenUpdateUrl
+            )
 
             HorizontalDivider(color = HairlineOutline)
 
