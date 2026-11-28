@@ -4,10 +4,13 @@ import android.graphics.Bitmap
 import android.graphics.RectF
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -15,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -72,10 +76,12 @@ fun AnimatedMotherAvatar(
     animState: AvatarAnimationState,
     connectionState: CallConnectionState,
     isCalibrationMode: Boolean,
+    onAvatarTap: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val meshRenderer = remember { PortraitMeshRenderer() }
     val avatarDesc = stringResource(R.string.avatar_content_description)
+    val latestOnTap by rememberUpdatedState(onAvatarTap)
 
     Box(
         modifier = modifier
@@ -83,6 +89,29 @@ fun AnimatedMotherAvatar(
             .background(DeepSandalwood)
             .testTag("mother_avatar_canvas")
             .semantics { contentDescription = avatarDesc }
+            .pointerInput(bitmap, isCalibrationMode) {
+                if (!isCalibrationMode) {
+                    detectTapGestures { tapOffset ->
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
+                        if (bitmap != null && !bitmap.isRecycled) {
+                            val drawRect = computePortraitCropRect(
+                                bitmapWidth = bitmap.width,
+                                bitmapHeight = bitmap.height,
+                                canvasWidth = w,
+                                canvasHeight = h
+                            )
+                            val normX = ((tapOffset.x - drawRect.left) / drawRect.width().coerceAtLeast(1f))
+                                .coerceIn(0f, 1f)
+                            val normY = ((tapOffset.y - drawRect.top) / drawRect.height().coerceAtLeast(1f))
+                                .coerceIn(0f, 1f)
+                            latestOnTap(normX, normY)
+                        } else {
+                            latestOnTap((tapOffset.x / w).coerceIn(0f, 1f), (tapOffset.y / h).coerceIn(0f, 1f))
+                        }
+                    }
+                }
+            }
     ) {
         // 1. Live GPU-Deformed Mother Photograph with Subtle 3D Perspective Head Motion
         Canvas(
@@ -95,8 +124,8 @@ fun AnimatedMotherAvatar(
                         rotationX = animState.headPitchDeg
                         rotationY = animState.headYawDeg
                         rotationZ = animState.headTiltDeg
-                        // Slight zoom prevents edge gaps during head motion + gentle breath expansion
-                        val breathScale = 1.045f + animState.breathingPhase * 0.005f
+                        // Slight zoom prevents edge gaps during head motion + gentle breath + touch bounce
+                        val breathScale = (1.045f + animState.breathingPhase * 0.005f) * animState.scaleBounce
                         scaleX = breathScale
                         scaleY = breathScale
                         translationY = -animState.breathingPhase * 2.5f * density

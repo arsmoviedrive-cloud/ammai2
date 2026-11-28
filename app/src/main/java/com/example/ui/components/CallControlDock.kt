@@ -49,6 +49,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.avatar.TalkingMode
+import com.example.avatar.TomEchoPhase
 import com.example.data.CallConnectionState
 import com.example.ui.theme.DeepSandalwood
 import com.example.ui.theme.EndCallCrimson
@@ -80,6 +82,8 @@ fun CallControlDock(
     onInterruptAmma: () -> Unit,
     onToggleKeyboard: () -> Unit,
     onUploadPhoto: () -> Unit,
+    talkingMode: TalkingMode = TalkingMode.LIVE_AI,
+    echoPhase: TomEchoPhase = TomEchoPhase.IDLE,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -142,7 +146,11 @@ fun CallControlDock(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = stringResource(R.string.action_start_conversation),
+                            text = if (talkingMode == TalkingMode.REPEAT_ECHO) {
+                                stringResource(R.string.action_start_talking_tom)
+                            } else {
+                                stringResource(R.string.action_start_conversation)
+                            },
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -208,7 +216,9 @@ fun CallControlDock(
                     isMicMuted = isMicMuted,
                     isAmmaSpeaking = isAmmaSpeaking,
                     micSpectrum = micSpectrum,
-                    speakingEnergy = speakingEnergy
+                    speakingEnergy = speakingEnergy,
+                    talkingMode = talkingMode,
+                    echoPhase = echoPhase
                 )
 
                 // Active Call Control Row
@@ -337,7 +347,9 @@ private fun LiveMicIndicatorBar(
     isMicMuted: Boolean,
     isAmmaSpeaking: Boolean,
     micSpectrum: List<Float>,
-    speakingEnergy: Float
+    speakingEnergy: Float,
+    talkingMode: TalkingMode = TalkingMode.LIVE_AI,
+    echoPhase: TomEchoPhase = TomEchoPhase.IDLE
 ) {
     val activeColor = when {
         isAmmaSpeaking -> MarigoldGold
@@ -345,6 +357,12 @@ private fun LiveMicIndicatorBar(
         else -> ListeningEmerald
     }
     val label = when {
+        talkingMode == TalkingMode.REPEAT_ECHO && echoPhase == TomEchoPhase.REPEATING ->
+            "Amma repeating your voice!"
+        talkingMode == TalkingMode.REPEAT_ECHO && echoPhase == TomEchoPhase.RECORDING ->
+            "Hearing you… pause to hear Amma repeat!"
+        talkingMode == TalkingMode.REPEAT_ECHO && !isMicMuted ->
+            "Talk & Repeat active • speak anytime!"
         isAmmaSpeaking -> "Amma speaking • speak anytime to interrupt"
         isMicMuted -> "Microphone muted"
         else -> "Listening to your voice"

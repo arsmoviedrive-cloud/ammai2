@@ -138,6 +138,8 @@ data class AvatarAnimationState(
     val eyebrowLift: Float = 0f,       // 0..1 gentle expressive brow raise
     val speakingEnergy: Float = 0f,    // 0..1 live voice RMS energy
     val listeningEnergy: Float = 0f,   // 0..1 live user mic RMS energy
+    val blushIntensity: Float = 0f,    // 0..1 warm rosy cheek blush on affectionate touch
+    val scaleBounce: Float = 1f,       // ~0.97..1.04 playful squash-and-stretch reaction bounce
     val emotion: AvatarEmotion = AvatarEmotion.WARM_IDLE
 )
 
@@ -181,7 +183,7 @@ enum class AmmaAvatarEngine(
 
     companion object {
         fun fromId(id: String?): AmmaAvatarEngine =
-            entries.firstOrNull { it.id == id } ?: AVATAR_3D_GLB
+            entries.firstOrNull { it.id == id } ?: FIREBASE_MESH
     }
 }
 
@@ -212,7 +214,7 @@ data class AmmaSettings(
     val landmarks: FacialLandmarks = FacialLandmarks(),
     val animationExpressiveness: Float = 0.85f,
     val showTranscript: Boolean = true,
-    val avatarEngine: AmmaAvatarEngine = AmmaAvatarEngine.AVATAR_3D_GLB,
+    val avatarEngine: AmmaAvatarEngine = AmmaAvatarEngine.FIREBASE_MESH,
     val vertexAvatarSource: VertexAvatarSource = VertexAvatarSource.CUSTOM_MOTHER_PHOTO,
     val prebuiltAvatarName: String = "THILAGAVATHI"
 )

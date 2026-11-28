@@ -32,7 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -57,12 +56,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.avatar.AvatarAnimationController
 import com.example.avatar.LipSyncFrame
+import com.example.avatar.TalkingMode
+import com.example.avatar.TouchReactionType
 import com.example.data.AmmaAvatarEngine
 import com.example.data.AvatarAnimationState
 import com.example.data.CallConnectionState
@@ -74,6 +76,9 @@ import com.example.ui.components.FaceCalibrationOverlay
 import com.example.ui.components.LipSyncDebugPanel
 import com.example.ui.components.LiveVideoAvatarPlayer
 import com.example.ui.components.SettingsSheet
+import com.example.ui.components.TalkingTomModeSwitcher
+import com.example.ui.components.TalkingTomReactionEffectsLayer
+import com.example.ui.components.TalkingTomSideActionRail
 import com.example.ui.components.TranscriptOverlay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -126,7 +131,7 @@ fun AmmaConversationRoute(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            viewModel.startConversation()
+            viewModel.startActiveMode()
         } else {
             showMicRationaleDialog = true
         }
@@ -138,7 +143,7 @@ fun AmmaConversationRoute(
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
-            viewModel.startConversation()
+            viewModel.startActiveMode()
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -170,6 +175,10 @@ fun AmmaConversationRoute(
         avatar3DAnimationController = viewModel.avatar3DAnimationController,
         on3DLipSyncFrame = viewModel::on3DLipSyncFrame,
         onToggleLipSyncDebug = { viewModel.toggleLipSyncDebug() },
+        onAvatarTap = viewModel::onAvatarTap,
+        onTriggerReaction = { type -> viewModel.triggerReaction(type) },
+        onSelectTalkingMode = viewModel::selectTalkingMode,
+        onCycleVoicePitch = viewModel::cycleVoicePitch,
         videoChunkFlow = viewModel.videoChunkFlow,
         onVideoPlaybackStateChanged = viewModel::onVideoPlaybackStateChanged,
         onStartConversation = requestStartCall,
@@ -239,6 +248,10 @@ fun AmmaConversationContent(
     avatar3DAnimationController: AvatarAnimationController = remember { AvatarAnimationController() },
     on3DLipSyncFrame: (LipSyncFrame) -> Unit = {},
     onToggleLipSyncDebug: () -> Unit = {},
+    onAvatarTap: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onTriggerReaction: (TouchReactionType) -> Unit = {},
+    onSelectTalkingMode: (TalkingMode) -> Unit = {},
+    onCycleVoicePitch: () -> Unit = {},
     videoChunkFlow: Flow<ByteArray> = emptyFlow(),
     onVideoPlaybackStateChanged: (Boolean) -> Unit = {},
     onStartConversation: () -> Unit,
@@ -269,7 +282,7 @@ fun AmmaConversationContent(
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier.fillMaxSize()) {
-        // 1. Full-Screen Mother Avatar Layer (3D SceneView/Filament GLB vs 2D Mesh vs Vertex Video)
+        // 1. Full-Screen Mother Avatar Layer (2D Interactive Portrait Mesh, 3D GLB, or Vertex Video)
         if (!uiState.isCalibrationMode &&
             uiState.settings.avatarEngine == AmmaAvatarEngine.AVATAR_3D_GLB
         ) {
@@ -293,7 +306,8 @@ fun AmmaConversationContent(
                 landmarks = uiState.settings.landmarks,
                 animState = animState,
                 connectionState = uiState.connectionState,
-                isCalibrationMode = uiState.isCalibrationMode
+                isCalibrationMode = uiState.isCalibrationMode,
+                onAvatarTap = onAvatarTap
             )
 
             // 1b. Native 24 FPS Vertex AI Live Video Avatar Layer (when Vertex engine is active)
@@ -308,6 +322,13 @@ fun AmmaConversationContent(
                     onPlaybackStateChanged = onVideoPlaybackStateChanged
                 )
             }
+        }
+
+        // 1c. Talking Tom Playful Particle Burst & Tamil Speech Bubble Layer
+        if (!uiState.isCalibrationMode) {
+            TalkingTomReactionEffectsLayer(
+                activeReaction = uiState.activeReaction
+            )
         }
 
         if (uiState.isCalibrationMode) {
@@ -325,18 +346,27 @@ fun AmmaConversationContent(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
                     .widthIn(max = 600.dp)
                     .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TopHudBar(
                     connectionState = uiState.connectionState,
                     isLipSyncDebugVisible = uiState.isLipSyncDebugVisible,
                     onToggleLipSyncDebug = onToggleLipSyncDebug,
                     onUploadPhoto = onUploadPhoto,
-                    onCalibrateFace = { onToggleCalibration(true) },
                     onOpenSettings = onOpenSettings
+                )
+
+                // Classic Talking Tom Quick-Reaction Pill Bar (cleanly stacked under TopHudBar)
+                TalkingTomSideActionRail(
+                    voicePitchPreset = uiState.voicePitchPreset,
+                    talkingMode = uiState.talkingMode,
+                    onHeartClick = { onTriggerReaction(TouchReactionType.HEART_LOVE) },
+                    onCoffeeClick = { onTriggerReaction(TouchReactionType.FILTER_COFFEE) },
+                    onLaughClick = { onTriggerReaction(TouchReactionType.LAUGH) },
+                    onCyclePitchClick = onCycleVoicePitch
                 )
 
                 // Real-time Tamil Lip-Sync Telemetry Debug Panel
@@ -395,14 +425,14 @@ fun AmmaConversationContent(
                 }
             }
 
-            // 3. Bottom Transcript Overlay & Conversation Control Dock
+            // 3. Bottom Transcript Overlay, Talking Tom Mode Switcher & Conversation Control Dock
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
                     .widthIn(max = 600.dp)
                     .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TranscriptOverlay(
                     connectionState = uiState.connectionState,
@@ -416,6 +446,13 @@ fun AmmaConversationContent(
                     onSendText = onSendText
                 )
 
+                TalkingTomModeSwitcher(
+                    selectedMode = uiState.talkingMode,
+                    echoPhase = uiState.echoPhase,
+                    voicePitchPreset = uiState.voicePitchPreset,
+                    onSelectMode = onSelectTalkingMode
+                )
+
                 CallControlDock(
                     connectionState = uiState.connectionState,
                     isMicMuted = uiState.isMicMuted,
@@ -423,6 +460,8 @@ fun AmmaConversationContent(
                     isTextComposerOpen = uiState.isTextComposerOpen,
                     micSpectrum = uiState.micSpectrum,
                     speakingEnergy = animState.speakingEnergy,
+                    talkingMode = uiState.talkingMode,
+                    echoPhase = uiState.echoPhase,
                     onStartConversation = onStartConversation,
                     onEndConversation = onEndConversation,
                     onToggleMute = onToggleMute,
@@ -466,7 +505,6 @@ private fun TopHudBar(
     isLipSyncDebugVisible: Boolean,
     onToggleLipSyncDebug: () -> Unit,
     onUploadPhoto: () -> Unit,
-    onCalibrateFace: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "status_pulse")
@@ -551,12 +589,16 @@ private fun TopHudBar(
                     Text(
                         text = statusEn,
                         style = MaterialTheme.typography.labelLarge,
-                        color = JasmineCream
+                        color = JasmineCream,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = statusTa,
                         style = TamilCaptionTextStyle,
-                        color = WarmTaupe
+                        color = WarmTaupe,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -578,12 +620,6 @@ private fun TopHudBar(
                 contentDescription = stringResource(R.string.action_change_photo),
                 testTag = "top_change_photo_button",
                 onClick = onUploadPhoto
-            )
-            TopActionCircleButton(
-                icon = Icons.Default.FaceRetouchingNatural,
-                contentDescription = stringResource(R.string.action_calibrate_face),
-                testTag = "top_calibrate_button",
-                onClick = onCalibrateFace
             )
             TopActionCircleButton(
                 icon = Icons.Default.Settings,

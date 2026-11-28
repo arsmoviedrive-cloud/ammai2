@@ -85,4 +85,14 @@
     <string name="lipsync_debug_mode_heuristic">Amplitude + Tamil Heuristic</string>
     <string name="lipsync_debug_mode_timed">Timed Viseme Cues</string>
     <string name="settings_show_lipsync_debug">Show Lip-Sync Debug Panel</string>
+
+    <string name="action_start_talking_tom">Start Talking Tom Mode</string>
+    <string name="action_stop_talking_tom">Stop Repeat Mode</string>
+    <string name="tom_action_love">Love</string>
+    <string name="tom_action_coffee">Kaapi</string>
+    <string name="tom_action_laugh">Laugh</string>
+    <string name="tom_tap_hint">Tap Amma\'s cheek, forehead, or chin • Speak and she\'ll repeat you!</string>
+    <string name="tom_phase_listening">Speak anything — Amma is listening to repeat you…</string>
+    <string name="tom_phase_recording">Hearing your voice… pause to hear Amma repeat it!</string>
+    <string name="tom_phase_repeating">Amma is repeating you (%1$s)!</string>
 </resources>

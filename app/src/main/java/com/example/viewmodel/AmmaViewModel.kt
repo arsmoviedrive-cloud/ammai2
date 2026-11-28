@@ -13,6 +13,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.audio.AndroidLiveAudioEngine
 import com.example.audio.LiveAudioEngine
+import com.example.audio.VoicePitchShifter
+import com.example.avatar.ActiveTouchReaction
 import com.example.avatar.AudioFrameMetrics
 import com.example.avatar.AvatarAnimationController
 import com.example.avatar.FacialLandmarkDetector
@@ -21,7 +23,13 @@ import com.example.avatar.GlbModelSource
 import com.example.avatar.LipSyncController
 import com.example.avatar.LipSyncFrame
 import com.example.avatar.LipSyncSpeakingStatus
+import com.example.avatar.TalkingMode
+import com.example.avatar.TalkingTomInteractionController
 import com.example.avatar.TamilVisemeEngine
+import com.example.avatar.TomEchoPhase
+import com.example.avatar.TomEchoVadRecorder
+import com.example.avatar.TouchReactionType
+import com.example.avatar.VoicePitchPreset
 import com.example.data.AmmaAvatarEngine
 import com.example.data.AmmaLanguage
 import com.example.data.AmmaPreferencesRepository
@@ -76,8 +84,12 @@ data class AmmaUiState(
     val isCalibrationMode: Boolean = false,
     val isDetectingLandmarks: Boolean = false,
     val isTextComposerOpen: Boolean = false,
-    val isLipSyncDebugVisible: Boolean = true,
+    val isLipSyncDebugVisible: Boolean = false,
     val isUserSpeaking: Boolean = false,
+    val talkingMode: TalkingMode = TalkingMode.REPEAT_ECHO,
+    val voicePitchPreset: VoicePitchPreset = VoicePitchPreset.SWEET,
+    val echoPhase: TomEchoPhase = TomEchoPhase.IDLE,
+    val activeReaction: ActiveTouchReaction? = null,
     val portraitBitmap: Bitmap? = null,
     val glbModelSource: GlbModelSource = GlbModelSource.Missing(
         GlbAssetLocator.DEFAULT_ASSET_PATHS.map { "app/src/main/assets/$it" }
@@ -113,6 +125,8 @@ class AmmaViewModel(
 
     val lipSyncController: LipSyncController = LipSyncController(visemeEngine)
     val avatar3DAnimationController = AvatarAnimationController(lipSyncController = lipSyncController)
+    val talkingTomController: TalkingTomInteractionController = TalkingTomInteractionController()
+    private val tomEchoVadRecorder = TomEchoVadRecorder()
 
     private val _lipSyncFrame = MutableStateFlow(lipSyncController.latestFrame)
     val lipSyncFrame: StateFlow<LipSyncFrame> = _lipSyncFrame.asStateFlow()
@@ -388,12 +402,249 @@ class AmmaViewModel(
     }
 
     /**
+     * Starts whichever interaction mode is currently selected:
+     * - [TalkingMode.REPEAT_ECHO]: Classic Talking Tom listen-and-repeat voice mimic with pitch effect
+     * - [TalkingMode.LIVE_AI]: Real-time two-way Chennai Tamil Gemini Live mother conversation
+     */
+    fun startActiveMode() {
+        when (_uiState.value.talkingMode) {
+            TalkingMode.REPEAT_ECHO -> startTalkingTomEcho()
+            TalkingMode.LIVE_AI -> startConversation()
+        }
+    }
+
+    /**
+     * Switches between Talking Tom Listen-and-Repeat mode and Live Gemini AI Mother Chat.
+     */
+    fun selectTalkingMode(mode: TalkingMode) {
+        if (_uiState.value.talkingMode == mode) return
+        if (_uiState.value.connectionState != CallConnectionState.IDLE) {
+            endConversation()
+        }
+        _uiState.update {
+            it.copy(
+                talkingMode = mode,
+                echoPhase = TomEchoPhase.IDLE,
+                errorMessage = null
+            )
+        }
+    }
+
+    /**
+     * Cycles Talking Tom voice pitch effect (Sweet 1.2x -> Playful 1.4x -> Natural 1.0x -> Deep 0.8x).
+     */
+    fun cycleVoicePitch() {
+        val nextPitch = _uiState.value.voicePitchPreset.next()
+        _uiState.update { it.copy(voicePitchPreset = nextPitch) }
+        triggerReaction(TouchReactionType.CHEEK_PET, originNormX = 0.78f, originNormY = 0.45f)
+    }
+
+    /**
+     * Handles direct Talking Tom-style touch/pet gestures on Amma's portrait using calibrated landmarks.
+     */
+    fun onAvatarTap(normX: Float, normY: Float) {
+        val zone = talkingTomController.hitTestPortraitZone(
+            normX = normX,
+            normY = normY,
+            landmarks = _uiState.value.settings.landmarks
+        )
+        triggerReaction(zone, originNormX = normX, originNormY = normY)
+    }
+
+    /**
+     * Triggers an expressive Talking Tom reaction (hearts, filter coffee, laugh, cheek pet, head pat)
+     * with floating particles, Tamil speech bubble, facial animation, and gentle chime feedback.
+     */
+    fun triggerReaction(
+        type: TouchReactionType,
+        originNormX: Float = 0.5f,
+        originNormY: Float = 0.30f
+    ) {
+        val reaction = talkingTomController.triggerReaction(
+            type = type,
+            originNormX = originNormX,
+            originNormY = originNormY
+        )
+        _uiState.update { it.copy(activeReaction = reaction) }
+
+        // Play gentle chime on AudioTrack when Repeat mode playback is idle or standalone
+        if (appContext != null && !isAudioTrackPlaying &&
+            _uiState.value.connectionState != CallConnectionState.SPEAKING
+        ) {
+            playStandaloneReactionChime(type)
+        }
+    }
+
+    private fun playStandaloneReactionChime(type: TouchReactionType) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val pcm = VoicePitchShifter.synthesizeReactionChimePcm24k(type)
+                if (pcm.isEmpty()) return@launch
+                if (_uiState.value.connectionState != CallConnectionState.IDLE) {
+                    audioEngine.enqueuePlaybackPcm(pcm)
+                    return@launch
+                }
+                val format = android.media.AudioFormat.Builder()
+                    .setSampleRate(VoicePitchShifter.OUTPUT_RATE_HZ)
+                    .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+                val attrs = android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val track = android.media.AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(pcm.size.coerceAtLeast(4096))
+                    .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                    .build()
+                try {
+                    track.write(pcm, 0, pcm.size)
+                    track.play()
+                    val durationMs = (pcm.size / 2) * 1000L / VoicePitchShifter.OUTPUT_RATE_HZ
+                    delay(durationMs + 60L)
+                } finally {
+                    runCatching {
+                        track.stop()
+                        track.release()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Starts Talking Tom-style Listen & Repeat mode:
+     * listens via the Android microphone, waits for a natural pause after you speak,
+     * pitch-shifts your speech, and plays it back with real-time synchronized lip animation.
+     */
+    fun startTalkingTomEcho() {
+        val current = _uiState.value.connectionState
+        if (current == CallConnectionState.CONNECTING ||
+            current == CallConnectionState.LISTENING ||
+            current == CallConnectionState.SPEAKING
+        ) {
+            return
+        }
+
+        activeCallJob?.cancel()
+        activeCallJob = viewModelScope.launch {
+            tomEchoVadRecorder.reset()
+            lipSyncController.resetToNeutral()
+            _lipSyncFrame.value = lipSyncController.latestFrame
+            audioEngine.setMuted(false)
+
+            _uiState.update {
+                it.copy(
+                    talkingMode = TalkingMode.REPEAT_ECHO,
+                    connectionState = CallConnectionState.LISTENING,
+                    echoPhase = TomEchoPhase.LISTENING,
+                    isMicMuted = false,
+                    isAmmaSpeaking = false,
+                    errorMessage = null
+                )
+            }
+
+            try {
+                audioEngine.startPlayback { metrics, playing ->
+                    latestPlaybackMetrics = metrics
+                    isAudioTrackPlaying = playing
+                    lipSyncController.updateAudioPlaybackState(
+                        isPlaying = playing,
+                        metrics = metrics,
+                        playbackDurationAdvanceMs = if (playing) 25L else 0L
+                    )
+                    if (!playing && _uiState.value.connectionState == CallConnectionState.SPEAKING) {
+                        _uiState.update { state ->
+                            if (state.connectionState == CallConnectionState.SPEAKING) {
+                                state.copy(
+                                    connectionState = if (state.isMicMuted) {
+                                        CallConnectionState.MUTED
+                                    } else {
+                                        CallConnectionState.LISTENING
+                                    },
+                                    echoPhase = if (state.isMicMuted) TomEchoPhase.IDLE else TomEchoPhase.LISTENING,
+                                    isAmmaSpeaking = false
+                                )
+                            } else state
+                        }
+                    }
+                }
+
+                audioEngine.startCapture(
+                    onMicChunk = { pcmBytes, metrics ->
+                        // Ignore speaker echo while Amma is repeating back
+                        if (isAudioTrackPlaying || _uiState.value.connectionState == CallConnectionState.SPEAKING) {
+                            tomEchoVadRecorder.reset()
+                            lipSyncController.updateUserSpeechState(false)
+                            return@startCapture
+                        }
+
+                        val muted = _uiState.value.isMicMuted
+                        val userTalking = !muted && metrics.isVoiceActive
+                        latestMicLevel = if (muted) 0f else metrics.rmsNormalized
+                        isUserVoiceActive = userTalking
+                        lipSyncController.updateUserSpeechState(userTalking)
+                        updateMicVisuals(latestMicLevel, userTalking)
+
+                        if (!muted && pcmBytes.isNotEmpty()) {
+                            val completedPhrase = tomEchoVadRecorder.onMicChunk(pcmBytes, metrics)
+                            if (completedPhrase != null) {
+                                isUserVoiceActive = false
+                                lipSyncController.updateUserSpeechState(false)
+                                val pitchFactor = _uiState.value.voicePitchPreset.pitchFactor
+                                val shiftedPcm24k = VoicePitchShifter.pitchShiftPcm16(
+                                    inputPcm16 = completedPhrase,
+                                    inputRateHz = VoicePitchShifter.INPUT_RATE_HZ,
+                                    outputRateHz = VoicePitchShifter.OUTPUT_RATE_HZ,
+                                    pitchFactor = pitchFactor
+                                )
+                                if (shiftedPcm24k.isNotEmpty()) {
+                                    _uiState.update { state ->
+                                        state.copy(
+                                            connectionState = CallConnectionState.SPEAKING,
+                                            echoPhase = TomEchoPhase.REPEATING,
+                                            isAmmaSpeaking = true,
+                                            isUserSpeaking = false
+                                        )
+                                    }
+                                    audioEngine.enqueuePlaybackPcm(shiftedPcm24k)
+                                }
+                            } else {
+                                val nextPhase = if (tomEchoVadRecorder.isRecordingPhrase) {
+                                    TomEchoPhase.RECORDING
+                                } else {
+                                    TomEchoPhase.LISTENING
+                                }
+                                if (_uiState.value.echoPhase != nextPhase) {
+                                    _uiState.update { it.copy(echoPhase = nextPhase) }
+                                }
+                            }
+                        }
+                    },
+                    onError = { micErr ->
+                        Log.e(TAG, "Talking Tom mic error: $micErr")
+                        _uiState.update { it.copy(errorMessage = micErr) }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to start Talking Tom Repeat mode", e)
+                handleSessionFailure(e.localizedMessage ?: "Unable to start microphone.")
+            }
+        }
+    }
+
+    /**
      * Ends the live call cleanly, releasing microphone, speaker, and Gemini Live WebSocket resources.
      */
     fun endConversation() {
         activeCallJob?.cancel()
         activeCallJob = null
         audioEngine.stopAll()
+        tomEchoVadRecorder.reset()
         lipSyncController.resetToNeutral()
         _lipSyncFrame.value = lipSyncController.latestFrame
         latestPlaybackMetrics = AudioFrameMetrics()
@@ -408,6 +659,7 @@ class AmmaViewModel(
         _uiState.update {
             it.copy(
                 connectionState = CallConnectionState.IDLE,
+                echoPhase = TomEchoPhase.IDLE,
                 isMicMuted = false,
                 isAmmaSpeaking = false,
                 isUserSpeaking = false,
@@ -718,6 +970,7 @@ class AmmaViewModel(
 
     private fun handleBargeInFlush() {
         audioEngine.flushPlayback()
+        tomEchoVadRecorder.reset()
         lipSyncController.onPlaybackStoppedOrInterrupted()
         latestPlaybackMetrics = AudioFrameMetrics()
         isAudioTrackPlaying = false
@@ -731,6 +984,11 @@ class AmmaViewModel(
                     } else {
                         CallConnectionState.LISTENING
                     },
+                    echoPhase = if (state.talkingMode == TalkingMode.REPEAT_ECHO && !state.isMicMuted) {
+                        TomEchoPhase.LISTENING
+                    } else {
+                        TomEchoPhase.IDLE
+                    },
                     isAmmaSpeaking = false,
                     latestVideoFrame = null,
                     videoFlushSignal = state.videoFlushSignal + 1
@@ -741,6 +999,7 @@ class AmmaViewModel(
 
     private fun handleSessionFailure(message: String) {
         audioEngine.stopAll()
+        tomEchoVadRecorder.reset()
         lipSyncController.resetToNeutral()
         _lipSyncFrame.value = lipSyncController.latestFrame
         latestPlaybackMetrics = AudioFrameMetrics()
@@ -750,6 +1009,7 @@ class AmmaViewModel(
         _uiState.update {
             it.copy(
                 connectionState = CallConnectionState.ERROR,
+                echoPhase = TomEchoPhase.IDLE,
                 isAmmaSpeaking = false,
                 isUserSpeaking = false,
                 micLevel = 0f,
@@ -898,21 +1158,37 @@ class AmmaViewModel(
 
         val lipRounding = maxOf(lipFrame.mouthFunnel, lipFrame.mouthPucker).coerceIn(0f, 0.95f)
 
+        // 4. Talking Tom Interactive Touch & Quick-Action Reaction Layer
+        val (updatedReaction, reactionBio) = talkingTomController.step(dt)
+        if (updatedReaction != ui.activeReaction) {
+            _uiState.update { it.copy(activeReaction = updatedReaction) }
+        }
+
+        // Only allow giggle jaw bounce when user is NOT speaking
+        val combinedJaw = if (userTalkingNow) {
+            0f
+        } else {
+            maxOf(lipFrame.jawOpen, reactionBio.extraJawBounce).coerceIn(0f, 0.96f)
+        }
+        val combinedBlink = maxOf(blinkValue, reactionBio.extraBlink).coerceIn(0f, 1f)
+
         _avatarAnimState.value = AvatarAnimationState(
-            blinkLeft = blinkValue,
-            blinkRight = (blinkValue * 0.98f).coerceIn(0f, 1f),
-            smileIntensity = lipFrame.mouthSmile,
-            mouthOpenness = lipFrame.jawOpen,
+            blinkLeft = combinedBlink,
+            blinkRight = (combinedBlink * 0.98f).coerceIn(0f, 1f),
+            smileIntensity = (lipFrame.mouthSmile + reactionBio.extraSmile).coerceIn(0f, 0.95f),
+            mouthOpenness = combinedJaw,
             mouthWidth = lipFrame.mouthWidth.coerceIn(-0.9f, 0.9f),
             lipRounding = lipRounding,
-            jawDrop = lipFrame.jawOpen,
-            headTiltDeg = (idleTilt + listenTilt) * expr,
-            headYawDeg = idleYaw * expr,
-            headPitchDeg = (idlePitch + speakNod) * expr,
+            jawDrop = combinedJaw,
+            headTiltDeg = (idleTilt + listenTilt) * expr + reactionBio.extraHeadRollDeg,
+            headYawDeg = idleYaw * expr + reactionBio.extraHeadYawDeg,
+            headPitchDeg = (idlePitch + speakNod) * expr + reactionBio.extraHeadPitchDeg,
             breathingPhase = breath,
-            eyebrowLift = smoothBrow,
+            eyebrowLift = (smoothBrow + reactionBio.extraBrowLift).coerceIn(0f, 0.92f),
             speakingEnergy = if (aiPlaybackNow) latestPlaybackMetrics.rmsNormalized else 0f,
             listeningEnergy = if (listeningNow) latestMicLevel else 0f,
+            blushIntensity = reactionBio.blushIntensity.coerceIn(0f, 1f),
+            scaleBounce = reactionBio.scaleBounce.coerceIn(0.95f, 1.06f),
             emotion = emotion
         )
     }

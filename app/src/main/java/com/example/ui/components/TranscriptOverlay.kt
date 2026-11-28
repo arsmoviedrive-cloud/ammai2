@@ -142,8 +142,8 @@ private fun IdleGreetingCard(
         border = BorderStroke(1.dp, HairlineOutline)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -151,7 +151,7 @@ private fun IdleGreetingCard(
             ) {
                 Text(
                     text = stringResource(R.string.amma_display_name),
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     color = SoftAmberGlow
                 )
                 Surface(
@@ -160,7 +160,7 @@ private fun IdleGreetingCard(
                     border = BorderStroke(0.5.dp, MarigoldGold.copy(alpha = 0.4f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -173,7 +173,8 @@ private fun IdleGreetingCard(
                         Text(
                             text = stringResource(R.string.amma_companion_badge),
                             style = MaterialTheme.typography.labelSmall,
-                            color = SoftAmberGlow
+                            color = SoftAmberGlow,
+                            maxLines = 1
                         )
                     }
                 }
@@ -181,14 +182,18 @@ private fun IdleGreetingCard(
 
             Text(
                 text = "“$greetingTamil”",
-                style = TamilGreetingTextStyle,
-                color = JasmineCream
+                style = TamilTranscriptTextStyle,
+                color = JasmineCream,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
 
             Text(
                 text = stringResource(R.string.sample_greeting_translation),
                 style = MaterialTheme.typography.bodySmall,
-                color = WarmTaupe
+                color = WarmTaupe,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

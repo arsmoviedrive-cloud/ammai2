@@ -41,6 +41,7 @@ class PortraitMeshRenderer(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
+    private val blushPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val mouthPath = Path()
     private val teethPath = Path()
     private val lidPath = Path()
@@ -223,9 +224,47 @@ class PortraitMeshRenderer(
         // Blend subtle skin-matched eyelid fold during blinks to keep closed eyes organic
         drawEyelidShading(canvas, drawRect, landmarks, anim)
 
+        // Warm rosy cheek blush during playful Talking Tom petting/love reactions
+        if (anim.blushIntensity > 0.02f) {
+            drawCheekBlushOverlay(canvas, drawRect, landmarks, anim.blushIntensity)
+        }
+
         // Blend realistic inner oral cavity & warm shaded teeth/lips strictly when speaking
         if (anim.mouthOpenness > 0.045f) {
             drawOralCavityOverlay(canvas, drawRect, landmarks, anim)
+        }
+    }
+
+    private fun drawCheekBlushOverlay(
+        canvas: Canvas,
+        drawRect: RectF,
+        landmarks: FacialLandmarks,
+        blushIntensity: Float
+    ) {
+        val w = drawRect.width()
+        val h = drawRect.height()
+        val cheekRadius = (landmarks.eyeDistance * w * 0.44f).coerceIn(14f, w * 0.16f)
+        val cheekY = drawRect.top + (landmarks.eyeCenterY + (landmarks.mouthCenterY - landmarks.eyeCenterY) * 0.62f) * h
+        val leftX = drawRect.left + (landmarks.leftEyeX - landmarks.eyeDistance * 0.14f) * w
+        val rightX = drawRect.left + (landmarks.rightEyeX + landmarks.eyeDistance * 0.14f) * w
+        val alpha = (blushIntensity.coerceIn(0f, 1f) * 95f).toInt()
+        if (alpha <= 1) return
+
+        val roseColor = Color.rgb(236, 102, 118)
+        for (cx in floatArrayOf(leftX, rightX)) {
+            blushPaint.shader = RadialGradient(
+                cx,
+                cheekY,
+                cheekRadius,
+                intArrayOf(
+                    withAlpha(roseColor, alpha),
+                    withAlpha(roseColor, (alpha * 0.45f).toInt()),
+                    withAlpha(roseColor, 0)
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cheekY, cheekRadius, blushPaint)
         }
     }
 
