@@ -26,6 +26,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 private const val TAG = "VertexLiveVideoGateway"
@@ -60,14 +61,20 @@ data class VertexLiveConfig(
     val isApiKeyCredential: Boolean
         get() = trimmedToken.startsWith("AQ.") || trimmedToken.startsWith("AIza")
 
+    private val isDeveloperApiKey: Boolean
+        get() = trimmedToken.startsWith("AIza") && !hasProjectId
+
     val isConfigured: Boolean
         get() = hasValidToken && (isApiKeyCredential || (hasProjectId && location.isNotBlank()))
 
     fun buildWebSocketUrl(): String {
-        val base = if (hasProjectId && location.isNotBlank()) {
-            "wss://${location.trim()}-aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent"
-        } else {
-            "wss://aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent"
+        val base = when {
+            isDeveloperApiKey ->
+                "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+            hasProjectId && location.isNotBlank() ->
+                "wss://${location.trim()}-aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent"
+            else ->
+                "wss://aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent"
         }
         return if (isApiKeyCredential && hasValidToken) {
             "$base?key=$trimmedToken"
@@ -77,10 +84,11 @@ data class VertexLiveConfig(
     }
 
     fun buildModelResourceName(): String {
-        return if (hasProjectId && location.isNotBlank()) {
-            "projects/${projectId.trim()}/locations/${location.trim()}/publishers/google/models/$modelId"
-        } else {
-            "publishers/google/models/$modelId"
+        return when {
+            isDeveloperApiKey -> "models/$modelId"
+            hasProjectId && location.isNotBlank() ->
+                "projects/${projectId.trim()}/locations/${location.trim()}/publishers/google/models/$modelId"
+            else -> "publishers/google/models/$modelId"
         }
     }
 }
@@ -125,7 +133,7 @@ class VertexLiveVideoGateway(
 
         val avatarPngBase64 = if (requestOptions.vertexAvatarSource == VertexAvatarSource.CUSTOM_MOTHER_PHOTO) {
             requestOptions.motherPortraitBitmap?.let { bmp ->
-                withContext(Dispatchers.Default) { encodeBitmapToBase64Png(bmp, maxSide = 768) }
+                withContext(Dispatchers.Default) { encodeBitmapToCustomAvatarPng(bmp) }
             }
         } else {
             null
@@ -152,21 +160,21 @@ class VertexLiveVideoGateway(
         val request = requestBuilder.build()
 
         val listener = object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, response: Response) {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
                 Log.d(TAG, "Vertex AI LlmBidiService WebSocket connected. Sending setup handshake.")
-                ws.send(setupJson)
+                webSocket.send(setupJson)
             }
 
-            override fun onMessage(ws: WebSocket, text: String) {
+            override fun onMessage(webSocket: WebSocket, text: String) {
                 handleServerJsonMessage(text, setupDeferred)
             }
 
-            override fun onMessage(ws: WebSocket, bytes: ByteString) {
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 // Vertex AI BidiGenerateContent often sends JSON payloads inside binary frames
                 handleServerJsonMessage(bytes.utf8(), setupDeferred)
             }
 
-            override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 Log.w(TAG, "Vertex Live WebSocket closing: code=$code reason=$reason")
                 val friendlyMessage = interpretCloseReason(code, reason)
                 if (!setupDeferred.isCompleted) {
@@ -174,11 +182,13 @@ class VertexLiveVideoGateway(
                 } else if (code != 1000) {
                     _events.tryEmit(LiveSessionEvent.Error(friendlyMessage))
                 }
-                ws.close(1000, null)
+                webSocket.close(1000, null)
             }
 
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                if (webSocket === ws) webSocket = null
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (this@VertexLiveVideoGateway.webSocket === webSocket) {
+                    this@VertexLiveVideoGateway.webSocket = null
+                }
                 isSetupComplete = false
                 if (!setupDeferred.isCompleted) {
                     setupDeferred.completeExceptionally(
@@ -189,9 +199,11 @@ class VertexLiveVideoGateway(
                 }
             }
 
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.e(TAG, "Vertex Live WebSocket failure (HTTP ${response?.code})", t)
-                if (webSocket === ws) webSocket = null
+                if (this@VertexLiveVideoGateway.webSocket === webSocket) {
+                    this@VertexLiveVideoGateway.webSocket = null
+                }
                 isSetupComplete = false
                 val msg = buildString {
                     if (response != null) {
@@ -327,7 +339,7 @@ class VertexLiveVideoGateway(
                         }
                     )
                 } else {
-                    put("avatar_name", prebuiltAvatarName.trim().ifBlank { "Ben" })
+                    put("avatar_name", prebuiltAvatarName.trim().ifBlank { "THILAGAVATHI" })
                 }
             }
 
@@ -348,6 +360,7 @@ class VertexLiveVideoGateway(
                 put("avatar_config", avatarConfig)
                 put("system_instruction", systemInstruction)
                 put("input_audio_transcription", JSONObject())
+                put("output_audio_transcription", JSONObject())
             }
 
             return JSONObject().put("setup", setup).toString()
@@ -468,19 +481,44 @@ class VertexLiveVideoGateway(
             }
         }
 
-        private fun encodeBitmapToBase64Png(bitmap: Bitmap, maxSide: Int): String {
-            val largest = maxOf(bitmap.width, bitmap.height)
-            val target = if (largest > maxSide) {
-                val scale = maxSide.toFloat() / largest.toFloat()
-                Bitmap.createScaledBitmap(
-                    bitmap,
-                    (bitmap.width * scale).roundToInt().coerceAtLeast(2),
-                    (bitmap.height * scale).roundToInt().coerceAtLeast(2),
-                    true
+        const val CUSTOM_AVATAR_MIN_WIDTH = 704
+        const val CUSTOM_AVATAR_MIN_HEIGHT = 1280
+        private const val CUSTOM_AVATAR_MAX_LONG_SIDE = 1670
+
+        /**
+         * Ensures the bitmap meets Gemini 3.8 Live `customized_avatar` resolution constraints
+         * (minimum 704x1280 PNG), preserving original dimensions when already in range.
+         */
+        fun normalizeForCustomAvatar(bitmap: Bitmap): Bitmap {
+            var targetW = bitmap.width
+            var targetH = bitmap.height
+
+            if (targetW < CUSTOM_AVATAR_MIN_WIDTH || targetH < CUSTOM_AVATAR_MIN_HEIGHT) {
+                val scaleUp = maxOf(
+                    CUSTOM_AVATAR_MIN_WIDTH.toFloat() / targetW.coerceAtLeast(1),
+                    CUSTOM_AVATAR_MIN_HEIGHT.toFloat() / targetH.coerceAtLeast(1)
                 )
-            } else {
-                bitmap
+                targetW = ceil(targetW * scaleUp).toInt().coerceAtLeast(CUSTOM_AVATAR_MIN_WIDTH)
+                targetH = ceil(targetH * scaleUp).toInt().coerceAtLeast(CUSTOM_AVATAR_MIN_HEIGHT)
+            } else if (maxOf(targetW, targetH) > CUSTOM_AVATAR_MAX_LONG_SIDE) {
+                val scaleDown = CUSTOM_AVATAR_MAX_LONG_SIDE.toFloat() / maxOf(targetW, targetH)
+                val scaledW = (targetW * scaleDown).roundToInt()
+                val scaledH = (targetH * scaleDown).roundToInt()
+                if (scaledW >= CUSTOM_AVATAR_MIN_WIDTH && scaledH >= CUSTOM_AVATAR_MIN_HEIGHT) {
+                    targetW = scaledW
+                    targetH = scaledH
+                }
             }
+
+            return if (targetW == bitmap.width && targetH == bitmap.height) {
+                bitmap
+            } else {
+                Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+            }
+        }
+
+        private fun encodeBitmapToCustomAvatarPng(bitmap: Bitmap): String {
+            val target = normalizeForCustomAvatar(bitmap)
             val stream = ByteArrayOutputStream()
             target.compress(Bitmap.CompressFormat.PNG, 100, stream)
             if (target !== bitmap) target.recycle()

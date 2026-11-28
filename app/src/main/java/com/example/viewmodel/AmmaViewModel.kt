@@ -14,7 +14,13 @@ import com.example.R
 import com.example.audio.AndroidLiveAudioEngine
 import com.example.audio.LiveAudioEngine
 import com.example.avatar.AudioFrameMetrics
+import com.example.avatar.AvatarAnimationController
 import com.example.avatar.FacialLandmarkDetector
+import com.example.avatar.GlbAssetLocator
+import com.example.avatar.GlbModelSource
+import com.example.avatar.LipSyncController
+import com.example.avatar.LipSyncFrame
+import com.example.avatar.LipSyncSpeakingStatus
 import com.example.avatar.TamilVisemeEngine
 import com.example.data.AmmaAvatarEngine
 import com.example.data.AmmaLanguage
@@ -70,7 +76,12 @@ data class AmmaUiState(
     val isCalibrationMode: Boolean = false,
     val isDetectingLandmarks: Boolean = false,
     val isTextComposerOpen: Boolean = false,
+    val isLipSyncDebugVisible: Boolean = true,
+    val isUserSpeaking: Boolean = false,
     val portraitBitmap: Bitmap? = null,
+    val glbModelSource: GlbModelSource = GlbModelSource.Missing(
+        GlbAssetLocator.DEFAULT_ASSET_PATHS.map { "app/src/main/assets/$it" }
+    ),
     val latestVideoFrame: Bitmap? = null,
     val videoFlushSignal: Int = 0,
     val isVertexConfigured: Boolean = VertexLiveConfig().isConfigured,
@@ -100,6 +111,12 @@ class AmmaViewModel(
     private val _avatarAnimState = MutableStateFlow(AvatarAnimationState())
     val avatarAnimState: StateFlow<AvatarAnimationState> = _avatarAnimState.asStateFlow()
 
+    val lipSyncController: LipSyncController = LipSyncController(visemeEngine)
+    val avatar3DAnimationController = AvatarAnimationController(lipSyncController = lipSyncController)
+
+    private val _lipSyncFrame = MutableStateFlow(lipSyncController.latestFrame)
+    val lipSyncFrame: StateFlow<LipSyncFrame> = _lipSyncFrame.asStateFlow()
+
     private val _videoChunkFlow = MutableSharedFlow<ByteArray>(extraBufferCapacity = 64)
     val videoChunkFlow: SharedFlow<ByteArray> = _videoChunkFlow.asSharedFlow()
 
@@ -115,17 +132,18 @@ class AmmaViewModel(
     @Volatile
     private var latestMicLevel = 0f
 
+    @Volatile
+    private var isUserVoiceActive = false
+
+    @Volatile
+    private var lastExternal3DLipSyncMs = 0L
+
     private var animationLoopJob: Job? = null
     private var liveEventsJob: Job? = null
     private var activeCallJob: Job? = null
     private val transcriptIdSeq = AtomicLong(1L)
 
     // Internal smoothing state for the 60 FPS biomechanical controller
-    private var smoothOpenness = 0f
-    private var smoothWidth = 0f
-    private var smoothRounding = 0f
-    private var smoothJaw = 0f
-    private var smoothSmile = 0.28f
     private var smoothBrow = 0f
     private var elapsedTimeSec = 0f
     private var blinkCooldownSec = 2.4f
@@ -144,11 +162,25 @@ class AmmaViewModel(
         viewModelScope.launch {
             settingsStore.settingsFlow.collect { loaded ->
                 val prevPath = _uiState.value.settings.customPortraitPath
+                val prevGlbPath = _uiState.value.settings.customGlbPath
                 _uiState.update { it.copy(settings = loaded) }
                 if (_uiState.value.portraitBitmap == null || prevPath != loaded.customPortraitPath) {
                     loadPortraitBitmap(loaded.customPortraitPath)
                 }
+                if (prevGlbPath != loaded.customGlbPath ||
+                    _uiState.value.glbModelSource is GlbModelSource.Missing
+                ) {
+                    refreshGlbModelSource(loaded.customGlbPath)
+                }
             }
+        }
+    }
+
+    private fun refreshGlbModelSource(customGlbPath: String?) {
+        val ctx = appContext ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolved = GlbAssetLocator.resolve(ctx, customGlbPath)
+            _uiState.update { it.copy(glbModelSource = resolved) }
         }
     }
 
@@ -211,7 +243,7 @@ class AmmaViewModel(
                     }
 
                     is LiveSessionEvent.OutputTranscriptDelta -> {
-                        visemeEngine.enqueueTranscriptDelta(event.text)
+                        lipSyncController.enqueueTamilTranscriptDelta(event.text)
                         appendTranscriptDelta(TranscriptSpeaker.AMMA, event.text)
                     }
 
@@ -275,7 +307,8 @@ class AmmaViewModel(
                     errorMessage = null
                 )
             }
-            visemeEngine.reset()
+            lipSyncController.resetToNeutral()
+            _lipSyncFrame.value = lipSyncController.latestFrame
             audioEngine.setMuted(false)
 
             try {
@@ -283,6 +316,11 @@ class AmmaViewModel(
                 audioEngine.startPlayback { metrics, playing ->
                     latestPlaybackMetrics = metrics
                     isAudioTrackPlaying = playing
+                    lipSyncController.updateAudioPlaybackState(
+                        isPlaying = playing,
+                        metrics = metrics,
+                        playbackDurationAdvanceMs = if (playing) 25L else 0L
+                    )
                     if (!playing && _uiState.value.connectionState == CallConnectionState.SPEAKING) {
                         _uiState.update { state ->
                             if (state.connectionState == CallConnectionState.SPEAKING) {
@@ -313,8 +351,11 @@ class AmmaViewModel(
 
                 audioEngine.startCapture(
                     onMicChunk = { pcmBytes, metrics ->
-                        latestMicLevel = metrics.rmsNormalized
-                        updateMicVisuals(metrics.rmsNormalized)
+                        val userTalking = !_uiState.value.isMicMuted && metrics.isVoiceActive
+                        latestMicLevel = if (_uiState.value.isMicMuted) 0f else metrics.rmsNormalized
+                        isUserVoiceActive = userTalking
+                        lipSyncController.updateUserSpeechState(userTalking)
+                        updateMicVisuals(latestMicLevel, userTalking)
                         if (pcmBytes.isNotEmpty()) {
                             viewModelScope.launch(Dispatchers.IO) {
                                 liveGateway.sendAudioChunk(pcmBytes)
@@ -353,10 +394,12 @@ class AmmaViewModel(
         activeCallJob?.cancel()
         activeCallJob = null
         audioEngine.stopAll()
-        visemeEngine.reset()
+        lipSyncController.resetToNeutral()
+        _lipSyncFrame.value = lipSyncController.latestFrame
         latestPlaybackMetrics = AudioFrameMetrics()
         isAudioTrackPlaying = false
         latestMicLevel = 0f
+        isUserVoiceActive = false
 
         viewModelScope.launch {
             liveGateway.disconnect()
@@ -367,6 +410,7 @@ class AmmaViewModel(
                 connectionState = CallConnectionState.IDLE,
                 isMicMuted = false,
                 isAmmaSpeaking = false,
+                isUserSpeaking = false,
                 micLevel = 0f,
                 micSpectrum = List(7) { 0.08f },
                 isTextComposerOpen = false,
@@ -407,10 +451,13 @@ class AmmaViewModel(
         audioEngine.setMuted(nextMuted)
         if (nextMuted) {
             latestMicLevel = 0f
+            isUserVoiceActive = false
+            lipSyncController.updateUserSpeechState(false)
         }
         _uiState.update {
             it.copy(
                 isMicMuted = nextMuted,
+                isUserSpeaking = if (nextMuted) false else it.isUserSpeaking,
                 micLevel = if (nextMuted) 0f else it.micLevel,
                 micSpectrum = if (nextMuted) List(7) { 0.08f } else it.micSpectrum,
                 connectionState = when {
@@ -576,6 +623,52 @@ class AmmaViewModel(
         viewModelScope.launch { settingsStore.updatePrebuiltAvatarName(name) }
     }
 
+    /**
+     * Imports a user-selected `amma.glb` model from Android's zero-permission Document Picker,
+     * verifies the glTF 2.0 binary header, persists it, and activates the 3D GLB avatar engine.
+     */
+    fun importGlbModel(uri: Uri) {
+        val ctx = appContext ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(errorMessage = null) }
+            val result = withContext(Dispatchers.IO) {
+                GlbAssetLocator.importGlbFromUri(ctx, uri)
+            }
+            result.onSuccess { savedFile ->
+                settingsStore.updateCustomGlbPath(savedFile.absolutePath)
+                settingsStore.updateAvatarEngine(AmmaAvatarEngine.AVATAR_3D_GLB)
+                _uiState.update {
+                    it.copy(
+                        glbModelSource = GlbModelSource.LocalFile(savedFile.absolutePath),
+                        errorMessage = null
+                    )
+                }
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to import GLB model", err)
+                _uiState.update {
+                    it.copy(
+                        errorMessage = err.localizedMessage
+                            ?: "Selected file is not a valid binary .glb (glTF 2.0) model."
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearImportedGlb() {
+        val ctx = appContext ?: return
+        viewModelScope.launch {
+            val currentPath = _uiState.value.settings.customGlbPath
+            withContext(Dispatchers.IO) {
+                if (!currentPath.isNullOrBlank()) {
+                    File(currentPath).delete()
+                }
+            }
+            settingsStore.updateCustomGlbPath(null)
+            refreshGlbModelSource(null)
+        }
+    }
+
     fun toggleSettings(open: Boolean) {
         _uiState.update { it.copy(isSettingsOpen = open) }
     }
@@ -597,6 +690,19 @@ class AmmaViewModel(
         _uiState.update { it.copy(isTextComposerOpen = !it.isTextComposerOpen) }
     }
 
+    fun toggleLipSyncDebug(visible: Boolean = !_uiState.value.isLipSyncDebugVisible) {
+        _uiState.update { it.copy(isLipSyncDebugVisible = visible) }
+    }
+
+    /**
+     * Receives live [LipSyncFrame] updates emitted from the 3D Filament Choreographer frame loop
+     * so the debug panel stays synchronized at 60 FPS without double-stepping [lipSyncController].
+     */
+    fun on3DLipSyncFrame(frame: LipSyncFrame) {
+        lastExternal3DLipSyncMs = System.currentTimeMillis()
+        _lipSyncFrame.value = frame
+    }
+
     fun dismissError() {
         _uiState.update {
             it.copy(
@@ -612,7 +718,7 @@ class AmmaViewModel(
 
     private fun handleBargeInFlush() {
         audioEngine.flushPlayback()
-        visemeEngine.reset()
+        lipSyncController.onPlaybackStoppedOrInterrupted()
         latestPlaybackMetrics = AudioFrameMetrics()
         isAudioTrackPlaying = false
         isVideoSegmentPlaying = false
@@ -635,14 +741,17 @@ class AmmaViewModel(
 
     private fun handleSessionFailure(message: String) {
         audioEngine.stopAll()
-        visemeEngine.reset()
+        lipSyncController.resetToNeutral()
+        _lipSyncFrame.value = lipSyncController.latestFrame
         latestPlaybackMetrics = AudioFrameMetrics()
         isAudioTrackPlaying = false
+        isUserVoiceActive = false
         viewModelScope.launch { liveGateway.disconnect() }
         _uiState.update {
             it.copy(
                 connectionState = CallConnectionState.ERROR,
                 isAmmaSpeaking = false,
+                isUserSpeaking = false,
                 micLevel = 0f,
                 errorMessage = message
             )
@@ -687,14 +796,20 @@ class AmmaViewModel(
         }
     }
 
-    private fun updateMicVisuals(rms: Float) {
+    private fun updateMicVisuals(rms: Float, isUserTalking: Boolean) {
         val now = elapsedTimeSec
         val spectrum = List(7) { idx ->
             val centerBias = 1f - kotlin.math.abs(idx - 3) * 0.16f
             val wave = 0.72f + 0.28f * sin(now * (7f + idx * 1.9f) + idx)
             (0.10f + rms * centerBias * wave * 0.92f).coerceIn(0.08f, 1f)
         }
-        _uiState.update { it.copy(micLevel = rms, micSpectrum = spectrum) }
+        _uiState.update {
+            it.copy(
+                micLevel = rms,
+                micSpectrum = spectrum,
+                isUserSpeaking = isUserTalking
+            )
+        }
     }
 
     /**
@@ -723,78 +838,80 @@ class AmmaViewModel(
         elapsedTimeSec += dt
         val ui = _uiState.value
         val expr = ui.settings.animationExpressiveness
-        val speakingNow = isAudioTrackPlaying ||
+        val userTalkingNow = !ui.isMicMuted && isUserVoiceActive
+        val aiPlaybackNow = isAudioTrackPlaying ||
             (ui.connectionState == CallConnectionState.SPEAKING && latestPlaybackMetrics.rmsNormalized > 0.03f)
         val listeningNow = ui.connectionState == CallConnectionState.LISTENING && !ui.isMicMuted
+
+        // Step authoritative LipSyncController unless a live 3D Filament Choreographer frame just stepped it
+        val drivenBy3DFilament = (System.currentTimeMillis() - lastExternal3DLipSyncMs) < 120L
+        val lipFrame = if (drivenBy3DFilament) {
+            lipSyncController.latestFrame
+        } else {
+            lipSyncController.step(
+                deltaSec = dt,
+                expressiveness = expr,
+                overrideAmplitude = if (aiPlaybackNow) latestPlaybackMetrics.rmsNormalized else 0f,
+                overrideAiPlaybackActive = aiPlaybackNow,
+                overrideUserSpeaking = userTalkingNow
+            ).also { frame ->
+                _lipSyncFrame.value = frame
+            }
+        }
+
+        val speakingNow = lipFrame.speakingStatus == LipSyncSpeakingStatus.AI_SPEAKING &&
+            lipFrame.isAiPlaybackActive &&
+            lipFrame.audioLevel > 0.015f
+        val activeEnergy = lipFrame.audioLevel
 
         // 1. Natural asymmetric eyelid blinking (65ms close, 20ms hold, 115ms open)
         val blinkValue = advanceBlinkCurve(dt, speakingNow)
 
-        // 2. Synchronized Tamil Viseme + Live PCM Audio Lip Articulation
-        val targetViseme = visemeEngine.computeBlendedViseme(
-            deltaSec = dt,
-            audioMetrics = latestPlaybackMetrics,
-            isSpeaking = speakingNow,
-            expressiveness = expr
-        )
-        val openRate = if (targetViseme.openness > smoothOpenness) 0.46f else 0.26f
-        smoothOpenness += (targetViseme.openness - smoothOpenness) * openRate
-        smoothWidth += (targetViseme.width - smoothWidth) * 0.30f
-        smoothRounding += (targetViseme.rounding - smoothRounding) * 0.30f
-        smoothJaw += (targetViseme.jawDrop - smoothJaw) * openRate
-
-        // 3. Loving Maternal Smile & Micro-Expression Emotion State
+        // 2. Loving Maternal Smile & Micro-Expression Emotion State
         val emotion = when {
             ui.connectionState == CallConnectionState.CONNECTING -> AvatarEmotion.THINKING
-            speakingNow && latestPlaybackMetrics.rmsNormalized > 0.35f -> AvatarEmotion.SPEAKING_JOYFUL
+            speakingNow && activeEnergy > 0.35f -> AvatarEmotion.SPEAKING_JOYFUL
             speakingNow -> AvatarEmotion.SPEAKING_CARING
             listeningNow -> AvatarEmotion.ATTENTIVE_LISTENING
             else -> AvatarEmotion.WARM_IDLE
         }
 
-        val targetSmile = when (emotion) {
-            AvatarEmotion.SPEAKING_JOYFUL -> 0.56f * expr
-            AvatarEmotion.SPEAKING_CARING -> 0.44f * expr
-            AvatarEmotion.ATTENTIVE_LISTENING -> (0.36f + latestMicLevel * 0.20f) * expr
-            AvatarEmotion.THINKING -> 0.22f
-            AvatarEmotion.WARM_IDLE -> (0.28f + 0.06f * sin(elapsedTimeSec * 0.7f)) * expr
-        }.coerceIn(0.12f, 0.78f)
-        smoothSmile += (targetSmile - smoothSmile) * 0.08f
-
         val targetBrow = when {
-            speakingNow -> (0.14f + latestPlaybackMetrics.rmsNormalized * 0.42f) * expr
+            speakingNow -> (0.14f + activeEnergy * 0.42f) * expr
             listeningNow && latestMicLevel > 0.18f -> (0.16f + latestMicLevel * 0.25f) * expr
             else -> 0.04f * (0.5f + 0.5f * sin(elapsedTimeSec * 0.55f))
         }.coerceIn(0f, 0.75f)
         smoothBrow += (targetBrow - smoothBrow) * 0.12f
 
-        // 4. Organic Subtle Head Movements & Breathing Rhythm
+        // 3. Organic Subtle Head Movements & Breathing Rhythm
         val breath = sin(elapsedTimeSec * 1.35f) // ~4.6s calm maternal breath cycle
         val idleTilt = sin(elapsedTimeSec * 0.52f) * 1.1f + sin(elapsedTimeSec * 1.13f) * 0.45f
         val idleYaw = sin(elapsedTimeSec * 0.38f + 0.9f) * 1.6f
         val idlePitch = sin(elapsedTimeSec * 0.64f) * 0.85f + breath * 0.35f
 
         val speakNod = if (speakingNow) {
-            sin(elapsedTimeSec * 4.4f) * latestPlaybackMetrics.rmsNormalized * 2.1f * expr
+            sin(elapsedTimeSec * 4.4f) * activeEnergy * 2.1f * expr
         } else 0f
         val listenTilt = if (listeningNow) {
             (1.4f + latestMicLevel * 1.8f) * expr
         } else 0f
 
+        val lipRounding = maxOf(lipFrame.mouthFunnel, lipFrame.mouthPucker).coerceIn(0f, 0.95f)
+
         _avatarAnimState.value = AvatarAnimationState(
             blinkLeft = blinkValue,
             blinkRight = (blinkValue * 0.98f).coerceIn(0f, 1f),
-            smileIntensity = smoothSmile,
-            mouthOpenness = smoothOpenness.coerceIn(0f, 1f),
-            mouthWidth = smoothWidth.coerceIn(-0.9f, 0.9f),
-            lipRounding = smoothRounding.coerceIn(0f, 0.95f),
-            jawDrop = smoothJaw.coerceIn(0f, 1f),
+            smileIntensity = lipFrame.mouthSmile,
+            mouthOpenness = lipFrame.jawOpen,
+            mouthWidth = lipFrame.mouthWidth.coerceIn(-0.9f, 0.9f),
+            lipRounding = lipRounding,
+            jawDrop = lipFrame.jawOpen,
             headTiltDeg = (idleTilt + listenTilt) * expr,
             headYawDeg = idleYaw * expr,
             headPitchDeg = (idlePitch + speakNod) * expr,
             breathingPhase = breath,
             eyebrowLift = smoothBrow,
-            speakingEnergy = if (speakingNow) latestPlaybackMetrics.rmsNormalized else 0f,
+            speakingEnergy = if (aiPlaybackNow) latestPlaybackMetrics.rmsNormalized else 0f,
             listeningEnergy = if (listeningNow) latestMicLevel else 0f,
             emotion = emotion
         )
@@ -845,7 +962,7 @@ class AmmaViewModel(
                 } else {
                     BitmapFactory.decodeResource(
                         ctx.resources,
-                        R.drawable.img_amma_default_portrait_1795892215472
+                        R.drawable.img_amma_default_portrait
                     )
                 }
             }.getOrNull()

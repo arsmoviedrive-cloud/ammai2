@@ -1,5 +1,6 @@
 package com.example
 
+import android.graphics.Bitmap
 import com.example.data.AmmaLanguage
 import com.example.data.AmmaVoice
 import com.example.data.VertexAvatarSource
@@ -91,22 +92,66 @@ class VertexLiveVideoGatewayTest {
         val customAvatar = setup.getJSONObject("avatar_config").getJSONObject("customized_avatar")
         assertEquals("png", customAvatar.getString("image_mime_type"))
         assertEquals("iVBORw0KGgoAAAANSUhEUg==", customAvatar.getString("image_data"))
+        assertTrue(setup.has("input_audio_transcription"))
+        assertTrue(setup.has("output_audio_transcription"))
     }
 
     @Test
-    fun `setup handshake JSON uses avatar_name when prebuilt avatar is selected`() {
+    fun `normalizeForCustomAvatar enforces 704x1280 minimum while preserving 942x1670 portrait`() {
+        val small = Bitmap.createBitmap(360, 640, Bitmap.Config.ARGB_8888)
+        val upscaled = VertexLiveVideoGateway.normalizeForCustomAvatar(small)
+        assertTrue("Width must be >= 704", upscaled.width >= 704)
+        assertTrue("Height must be >= 1280", upscaled.height >= 1280)
+
+        val motherPortrait = Bitmap.createBitmap(942, 1670, Bitmap.Config.ARGB_8888)
+        val kept = VertexLiveVideoGateway.normalizeForCustomAvatar(motherPortrait)
+        assertEquals(942, kept.width)
+        assertEquals(1670, kept.height)
+    }
+
+    @Test
+    fun `setup handshake JSON uses THILAGAVATHI avatar_name and Puck voice with Amma system_instruction`() {
         val raw = VertexLiveVideoGateway.buildSetupHandshakePayload(
-            modelResource = "projects/p/locations/us-central1/publishers/google/models/gemini-3.8-live",
+            modelResource = "models/gemini-3.8-live",
             language = AmmaLanguage.BILINGUAL,
-            voice = AmmaVoice.AOEDE,
+            voice = AmmaVoice.PUCK,
             petName = "தங்கம்",
             avatarSource = VertexAvatarSource.PREBUILT_AVATAR,
-            prebuiltAvatarName = "Ben",
+            prebuiltAvatarName = "THILAGAVATHI",
             customAvatarPngBase64 = null
         )
-        val avatarCfg = JSONObject(raw).getJSONObject("setup").getJSONObject("avatar_config")
-        assertEquals("Ben", avatarCfg.getString("avatar_name"))
+        val setup = JSONObject(raw).getJSONObject("setup")
+        val avatarCfg = setup.getJSONObject("avatar_config")
+        assertEquals("THILAGAVATHI", avatarCfg.getString("avatar_name"))
         assertFalse(avatarCfg.has("customized_avatar"))
+        assertEquals(
+            "Puck",
+            setup.getJSONObject("generation_config")
+                .getJSONObject("speech_config")
+                .getJSONObject("voice_config")
+                .getJSONObject("prebuilt_voice_config")
+                .getString("voice_name")
+        )
+        val systemText = setup.getJSONObject("system_instruction")
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+        assertTrue(systemText.contains("Amma AI"))
+    }
+
+    @Test
+    fun `VertexLiveConfig routes AIza api key without project to Gemini Developer API BidiGenerateContent`() {
+        val devApiCfg = VertexLiveConfig(
+            projectId = "",
+            location = "us-central1",
+            accessToken = "AIzaTestSampleKey12345"
+        )
+        assertTrue(devApiCfg.isConfigured)
+        assertEquals(
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=AIzaTestSampleKey12345",
+            devApiCfg.buildWebSocketUrl()
+        )
+        assertEquals("models/gemini-3.8-live", devApiCfg.buildModelResourceName())
     }
 
     @Test

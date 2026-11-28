@@ -20,6 +20,47 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    fun loadEnvValues(): Map<String, String> {
+      val values = mutableMapOf<String, String>()
+      listOf(file("${rootDir}/.env.example"), file("${rootDir}/.env")).forEach { envFile ->
+        if (envFile.exists() && envFile.isFile) {
+          envFile.readLines(Charsets.UTF_8).forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isNotEmpty() && !line.startsWith("#")) {
+              val eqIdx = line.indexOf('=')
+              if (eqIdx > 0) {
+                val key = line.substring(0, eqIdx).trim()
+                var value = line.substring(eqIdx + 1).trim()
+                if (value.length >= 2 &&
+                  ((value.startsWith("\"") && value.endsWith("\"")) ||
+                    (value.startsWith("'") && value.endsWith("'")))
+                ) {
+                  value = value.substring(1, value.length - 1).trim()
+                }
+                values[key] = value
+              }
+            }
+          }
+        }
+      }
+      return values
+    }
+
+    val envValues = loadEnvValues()
+    val safeVertexProjectId = envValues["VERTEX_PROJECT_ID"]
+      ?.takeIf { it.matches(Regex("^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$")) }
+      ?: ""
+    val safeVertexLocation = envValues["VERTEX_LOCATION"]
+      ?.takeIf { it.matches(Regex("^[a-z][a-z0-9-]{2,31}$")) }
+      ?: "us-central1"
+    val safeVertexAccessToken = envValues["VERTEX_ACCESS_TOKEN"]
+      ?.takeIf { it.matches(Regex("^[A-Za-z0-9._~+/=:@-]{8,4096}$")) }
+      ?: ""
+
+    buildConfigField("String", "VERTEX_PROJECT_ID", "\"$safeVertexProjectId\"")
+    buildConfigField("String", "VERTEX_LOCATION", "\"$safeVertexLocation\"")
+    buildConfigField("String", "VERTEX_ACCESS_TOKEN", "\"$safeVertexAccessToken\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -91,6 +132,9 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("VERTEX_PROJECT_ID")
+  ignoreList.add("VERTEX_LOCATION")
+  ignoreList.add("VERTEX_ACCESS_TOKEN")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -139,6 +183,7 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation(libs.sceneview)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

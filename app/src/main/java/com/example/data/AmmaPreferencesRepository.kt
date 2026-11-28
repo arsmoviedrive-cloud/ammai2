@@ -30,6 +30,7 @@ interface SettingsStore {
     suspend fun updateAvatarEngine(engine: AmmaAvatarEngine)
     suspend fun updateVertexAvatarSource(source: VertexAvatarSource)
     suspend fun updatePrebuiltAvatarName(name: String)
+    suspend fun updateCustomGlbPath(filePath: String?)
 }
 
 class AmmaPreferencesRepository(
@@ -41,6 +42,7 @@ class AmmaPreferencesRepository(
         val VOICE = stringPreferencesKey("voice_name")
         val PET_NAME = stringPreferencesKey("pet_name")
         val PORTRAIT_PATH = stringPreferencesKey("custom_portrait_path")
+        val CUSTOM_GLB_PATH = stringPreferencesKey("custom_glb_path")
         val EXPRESSIVENESS = floatPreferencesKey("animation_expressiveness")
         val SHOW_TRANSCRIPT = booleanPreferencesKey("show_transcript")
         val AVATAR_ENGINE = stringPreferencesKey("avatar_engine_id")
@@ -82,12 +84,13 @@ class AmmaPreferencesRepository(
             voice = AmmaVoice.fromName(prefs[Keys.VOICE]),
             petName = prefs[Keys.PET_NAME]?.takeIf { it.isNotBlank() } ?: "கண்ணா",
             customPortraitPath = prefs[Keys.PORTRAIT_PATH]?.takeIf { it.isNotBlank() },
+            customGlbPath = prefs[Keys.CUSTOM_GLB_PATH]?.takeIf { it.isNotBlank() },
             landmarks = landmarks,
             animationExpressiveness = (prefs[Keys.EXPRESSIVENESS] ?: 0.85f).coerceIn(0.3f, 1.3f),
             showTranscript = prefs[Keys.SHOW_TRANSCRIPT] ?: true,
             avatarEngine = AmmaAvatarEngine.fromId(prefs[Keys.AVATAR_ENGINE]),
             vertexAvatarSource = VertexAvatarSource.fromId(prefs[Keys.VERTEX_AVATAR_SOURCE]),
-            prebuiltAvatarName = prefs[Keys.PREBUILT_AVATAR_NAME]?.takeIf { it.isNotBlank() } ?: "Ben"
+            prebuiltAvatarName = prefs[Keys.PREBUILT_AVATAR_NAME]?.takeIf { it.isNotBlank() } ?: "THILAGAVATHI"
         )
     }
 
@@ -137,7 +140,17 @@ class AmmaPreferencesRepository(
     }
 
     override suspend fun updatePrebuiltAvatarName(name: String) {
-        context.ammaDataStore.edit { it[Keys.PREBUILT_AVATAR_NAME] = name.trim().ifBlank { "Ben" } }
+        context.ammaDataStore.edit { it[Keys.PREBUILT_AVATAR_NAME] = name.trim().ifBlank { "THILAGAVATHI" } }
+    }
+
+    override suspend fun updateCustomGlbPath(filePath: String?) {
+        context.ammaDataStore.edit { prefs ->
+            if (filePath.isNullOrBlank()) {
+                prefs.remove(Keys.CUSTOM_GLB_PATH)
+            } else {
+                prefs[Keys.CUSTOM_GLB_PATH] = filePath
+            }
+        }
     }
 
     private fun writeLandmarks(

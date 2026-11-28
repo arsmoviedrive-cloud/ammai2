@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,13 +61,17 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.avatar.AvatarAnimationController
+import com.example.avatar.LipSyncFrame
 import com.example.data.AmmaAvatarEngine
 import com.example.data.AvatarAnimationState
 import com.example.data.CallConnectionState
 import com.example.data.VertexAvatarSource
 import com.example.ui.components.AnimatedMotherAvatar
+import com.example.ui.components.AvatarRenderer
 import com.example.ui.components.CallControlDock
 import com.example.ui.components.FaceCalibrationOverlay
+import com.example.ui.components.LipSyncDebugPanel
 import com.example.ui.components.LiveVideoAvatarPlayer
 import com.example.ui.components.SettingsSheet
 import com.example.ui.components.TranscriptOverlay
@@ -102,6 +107,7 @@ fun AmmaConversationRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val animState by viewModel.avatarAnimState.collectAsStateWithLifecycle()
+    val lipSyncFrame by viewModel.lipSyncFrame.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     var showMicRationaleDialog by remember { mutableStateOf(false) }
@@ -138,6 +144,19 @@ fun AmmaConversationRoute(
         }
     }
 
+    // Zero-permission Android Document Picker for importing amma.glb directly
+    val glbPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importGlbModel(uri)
+        }
+    }
+
+    val launchGlbImportPicker: () -> Unit = {
+        glbPickerLauncher.launch(arrayOf("model/gltf-binary", "application/octet-stream", "*/*"))
+    }
+
     val launchMotherPhotoPicker: () -> Unit = {
         photoPickerLauncher.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -147,6 +166,10 @@ fun AmmaConversationRoute(
     AmmaConversationContent(
         uiState = uiState,
         animState = animState,
+        lipSyncFrame = lipSyncFrame,
+        avatar3DAnimationController = viewModel.avatar3DAnimationController,
+        on3DLipSyncFrame = viewModel::on3DLipSyncFrame,
+        onToggleLipSyncDebug = { viewModel.toggleLipSyncDebug() },
         videoChunkFlow = viewModel.videoChunkFlow,
         onVideoPlaybackStateChanged = viewModel::onVideoPlaybackStateChanged,
         onStartConversation = requestStartCall,
@@ -157,6 +180,8 @@ fun AmmaConversationRoute(
         onSendText = viewModel::sendTextMessage,
         onToggleTranscriptExpand = viewModel::toggleTranscriptExpanded,
         onUploadPhoto = launchMotherPhotoPicker,
+        onImportGlb = launchGlbImportPicker,
+        onClearImportedGlb = viewModel::clearImportedGlb,
         onToggleCalibration = viewModel::toggleCalibrationMode,
         onUpdateLandmarks = viewModel::updateLandmarks,
         onAutoDetectLandmarks = viewModel::autoDetectLandmarksOnCurrentPortrait,
@@ -210,6 +235,10 @@ fun AmmaConversationRoute(
 fun AmmaConversationContent(
     uiState: AmmaUiState,
     animState: AvatarAnimationState,
+    lipSyncFrame: LipSyncFrame = LipSyncFrame(),
+    avatar3DAnimationController: AvatarAnimationController = remember { AvatarAnimationController() },
+    on3DLipSyncFrame: (LipSyncFrame) -> Unit = {},
+    onToggleLipSyncDebug: () -> Unit = {},
     videoChunkFlow: Flow<ByteArray> = emptyFlow(),
     onVideoPlaybackStateChanged: (Boolean) -> Unit = {},
     onStartConversation: () -> Unit,
@@ -220,6 +249,8 @@ fun AmmaConversationContent(
     onSendText: (String) -> Unit,
     onToggleTranscriptExpand: () -> Unit,
     onUploadPhoto: () -> Unit,
+    onImportGlb: () -> Unit = {},
+    onClearImportedGlb: () -> Unit = {},
     onToggleCalibration: (Boolean) -> Unit,
     onUpdateLandmarks: (com.example.data.FacialLandmarks) -> Unit,
     onAutoDetectLandmarks: () -> Unit,
@@ -238,26 +269,45 @@ fun AmmaConversationContent(
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier.fillMaxSize()) {
-        // 1. Full-Screen Live Photorealistic Talking Mother Avatar
-        AnimatedMotherAvatar(
-            bitmap = uiState.portraitBitmap,
-            landmarks = uiState.settings.landmarks,
-            animState = animState,
-            connectionState = uiState.connectionState,
-            isCalibrationMode = uiState.isCalibrationMode
-        )
-
-        // 1b. Native 24 FPS Vertex AI Live Video Avatar Layer (when Vertex engine is active)
+        // 1. Full-Screen Mother Avatar Layer (3D SceneView/Filament GLB vs 2D Mesh vs Vertex Video)
         if (!uiState.isCalibrationMode &&
-            uiState.settings.avatarEngine == AmmaAvatarEngine.VERTEX_LIVE_VIDEO &&
-            uiState.connectionState != CallConnectionState.IDLE
+            uiState.settings.avatarEngine == AmmaAvatarEngine.AVATAR_3D_GLB
         ) {
-            LiveVideoAvatarPlayer(
-                videoChunkFlow = videoChunkFlow,
-                latestVideoFrame = uiState.latestVideoFrame,
-                flushSignal = uiState.videoFlushSignal,
-                onPlaybackStateChanged = onVideoPlaybackStateChanged
+            AvatarRenderer(
+                modelSource = uiState.glbModelSource,
+                animationController = avatar3DAnimationController,
+                audioAmplitude = animState.speakingEnergy,
+                isAiSpeechPlaying = uiState.isAmmaSpeaking && animState.speakingEnergy > 0.015f,
+                isUserListening = uiState.connectionState == CallConnectionState.LISTENING && !uiState.isMicMuted,
+                userMicLevel = uiState.micLevel,
+                expressiveness = uiState.settings.animationExpressiveness,
+                connectionState = uiState.connectionState,
+                isUserSpeaking = uiState.isUserSpeaking,
+                onLipSyncFrameUpdated = on3DLipSyncFrame,
+                onImportGlbClick = onImportGlb,
+                onSwitchToPhotoMesh = { onSelectAvatarEngine(AmmaAvatarEngine.FIREBASE_MESH) }
             )
+        } else {
+            AnimatedMotherAvatar(
+                bitmap = uiState.portraitBitmap,
+                landmarks = uiState.settings.landmarks,
+                animState = animState,
+                connectionState = uiState.connectionState,
+                isCalibrationMode = uiState.isCalibrationMode
+            )
+
+            // 1b. Native 24 FPS Vertex AI Live Video Avatar Layer (when Vertex engine is active)
+            if (!uiState.isCalibrationMode &&
+                uiState.settings.avatarEngine == AmmaAvatarEngine.VERTEX_LIVE_VIDEO &&
+                uiState.connectionState != CallConnectionState.IDLE
+            ) {
+                LiveVideoAvatarPlayer(
+                    videoChunkFlow = videoChunkFlow,
+                    latestVideoFrame = uiState.latestVideoFrame,
+                    flushSignal = uiState.videoFlushSignal,
+                    onPlaybackStateChanged = onVideoPlaybackStateChanged
+                )
+            }
         }
 
         if (uiState.isCalibrationMode) {
@@ -282,10 +332,24 @@ fun AmmaConversationContent(
             ) {
                 TopHudBar(
                     connectionState = uiState.connectionState,
+                    isLipSyncDebugVisible = uiState.isLipSyncDebugVisible,
+                    onToggleLipSyncDebug = onToggleLipSyncDebug,
                     onUploadPhoto = onUploadPhoto,
                     onCalibrateFace = { onToggleCalibration(true) },
                     onOpenSettings = onOpenSettings
                 )
+
+                // Real-time Tamil Lip-Sync Telemetry Debug Panel
+                AnimatedVisibility(
+                    visible = uiState.isLipSyncDebugVisible,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    LipSyncDebugPanel(
+                        frame = lipSyncFrame,
+                        onClose = onToggleLipSyncDebug
+                    )
+                }
 
                 // Landmark auto-detection indicator
                 AnimatedVisibility(
@@ -374,12 +438,17 @@ fun AmmaConversationContent(
             SettingsSheet(
                 settings = uiState.settings,
                 isVertexConfigured = uiState.isVertexConfigured,
+                glbModelSource = uiState.glbModelSource,
+                isLipSyncDebugVisible = uiState.isLipSyncDebugVisible,
+                onToggleLipSyncDebug = { onToggleLipSyncDebug() },
                 onSelectLanguage = onSelectLanguage,
                 onSelectVoice = onSelectVoice,
                 onUpdatePetName = onUpdatePetName,
                 onSelectAvatarEngine = onSelectAvatarEngine,
                 onSelectVertexAvatarSource = onSelectVertexAvatarSource,
                 onUpdatePrebuiltAvatarName = onUpdatePrebuiltAvatarName,
+                onImportGlb = onImportGlb,
+                onClearImportedGlb = onClearImportedGlb,
                 onUploadPhoto = onUploadPhoto,
                 onCalibrateFace = { onToggleCalibration(true) },
                 onRestoreDefaultPortrait = onRestoreDefaultPortrait,
@@ -394,6 +463,8 @@ fun AmmaConversationContent(
 @Composable
 private fun TopHudBar(
     connectionState: CallConnectionState,
+    isLipSyncDebugVisible: Boolean,
+    onToggleLipSyncDebug: () -> Unit,
     onUploadPhoto: () -> Unit,
     onCalibrateFace: () -> Unit,
     onOpenSettings: () -> Unit
@@ -494,7 +565,14 @@ private fun TopHudBar(
         Spacer(modifier = Modifier.width(8.dp))
 
         // Top Action Buttons (all >= 48dp accessible touch targets)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TopActionCircleButton(
+                icon = Icons.Default.Tune,
+                contentDescription = stringResource(R.string.lipsync_debug_toggle),
+                testTag = "toggle_lipsync_debug_button",
+                isActive = isLipSyncDebugVisible,
+                onClick = onToggleLipSyncDebug
+            )
             TopActionCircleButton(
                 icon = Icons.Default.AddAPhoto,
                 contentDescription = stringResource(R.string.action_change_photo),
@@ -522,12 +600,13 @@ private fun TopActionCircleButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     testTag: String,
+    isActive: Boolean = false,
     onClick: () -> Unit
 ) {
     Surface(
         shape = CircleShape,
-        color = WarmGlassSurface,
-        border = BorderStroke(1.dp, HairlineOutline)
+        color = if (isActive) MarigoldGold.copy(alpha = 0.24f) else WarmGlassSurface,
+        border = BorderStroke(1.dp, if (isActive) MarigoldGold else HairlineOutline)
     ) {
         IconButton(
             onClick = onClick,
@@ -538,8 +617,8 @@ private fun TopActionCircleButton(
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = SoftIvory,
-                modifier = Modifier.size(21.dp)
+                tint = if (isActive) SoftAmberGlow else SoftIvory,
+                modifier = Modifier.size(20.dp)
             )
         }
     }

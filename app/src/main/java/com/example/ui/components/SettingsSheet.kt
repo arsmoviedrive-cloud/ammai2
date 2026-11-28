@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Restore
@@ -58,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.avatar.GlbModelSource
 import com.example.data.AmmaAvatarEngine
 import com.example.data.AmmaLanguage
 import com.example.data.AmmaSettings
@@ -76,7 +79,7 @@ import com.example.ui.theme.WarmEspresso
 import com.example.ui.theme.WarmTaupe
 
 private val SuggestedPetNames = listOf("கண்ணா", "தங்கம்", "செல்லம்", "பாப்பா", "Kanna")
-private val SuggestedPrebuiltAvatars = listOf("Ben", "Kore", "Aoede", "Leda")
+private val SuggestedPrebuiltAvatars = listOf("THILAGAVATHI", "Ben", "Kore", "Aoede")
 
 /**
  * Settings modal sheet for choosing Chennai Tamil / Bilingual / English language,
@@ -88,12 +91,17 @@ private val SuggestedPrebuiltAvatars = listOf("Ben", "Kore", "Aoede", "Leda")
 fun SettingsSheet(
     settings: AmmaSettings,
     isVertexConfigured: Boolean = false,
+    glbModelSource: GlbModelSource = GlbModelSource.Missing(emptyList()),
+    isLipSyncDebugVisible: Boolean = true,
+    onToggleLipSyncDebug: (Boolean) -> Unit = {},
     onSelectLanguage: (AmmaLanguage) -> Unit,
     onSelectVoice: (AmmaVoice) -> Unit,
     onUpdatePetName: (String) -> Unit,
     onSelectAvatarEngine: (AmmaAvatarEngine) -> Unit = {},
     onSelectVertexAvatarSource: (VertexAvatarSource) -> Unit = {},
     onUpdatePrebuiltAvatarName: (String) -> Unit = {},
+    onImportGlb: () -> Unit = {},
+    onClearImportedGlb: () -> Unit = {},
     onUploadPhoto: () -> Unit,
     onCalibrateFace: () -> Unit,
     onRestoreDefaultPortrait: () -> Unit,
@@ -105,6 +113,9 @@ fun SettingsSheet(
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var petNameDraft by remember(settings.petName) { mutableStateOf(settings.petName) }
+    var avatarNameDraft by remember(settings.prebuiltAvatarName) {
+        mutableStateOf(settings.prebuiltAvatarName)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -268,10 +279,12 @@ fun SettingsSheet(
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AmmaAvatarEngine.entries.forEach { engine ->
-                    val badge = if (engine == AmmaAvatarEngine.VERTEX_LIVE_VIDEO) {
-                        if (isVertexConfigured) "Configured" else "Needs Secrets"
-                    } else {
-                        "Ready"
+                    val badge = when (engine) {
+                        AmmaAvatarEngine.AVATAR_3D_GLB ->
+                            if (glbModelSource is GlbModelSource.Missing) "Needs amma.glb" else "GLB Ready"
+                        AmmaAvatarEngine.VERTEX_LIVE_VIDEO ->
+                            if (isVertexConfigured) "Configured" else "Needs Secrets"
+                        AmmaAvatarEngine.FIREBASE_MESH -> "Ready"
                     }
                     SelectionOptionCard(
                         title = engine.displayName,
@@ -281,6 +294,83 @@ fun SettingsSheet(
                         testTag = "engine_option_${engine.id}",
                         onClick = { onSelectAvatarEngine(engine) }
                     )
+                }
+            }
+
+            if (settings.avatarEngine == AmmaAvatarEngine.AVATAR_3D_GLB) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = RoastedTeak,
+                    border = BorderStroke(1.dp, HairlineOutline)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "3D GLB Avatar Model (SceneView + Filament)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SoftAmberGlow
+                        )
+                        val glbStatus = when (glbModelSource) {
+                            is GlbModelSource.BundledAsset -> "Loaded from assets/${glbModelSource.assetPath}"
+                            is GlbModelSource.LocalFile -> "Loaded imported amma.glb from device storage"
+                            is GlbModelSource.Missing -> "Place amma.glb in app/src/main/assets/amma.glb or import below."
+                        }
+                        Text(
+                            text = glbStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WarmTaupe
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    onImportGlb()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("settings_import_glb_button"),
+                                shape = RoundedCornerShape(24.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MarigoldGold,
+                                    contentColor = DeepSandalwood
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FileUpload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.avatar_3d_import_button),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                            if (settings.customGlbPath != null) {
+                                OutlinedButton(
+                                    onClick = onClearImportedGlb,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("settings_clear_glb_button"),
+                                    shape = RoundedCornerShape(24.dp),
+                                    border = BorderStroke(1.dp, HairlineOutline)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.avatar_3d_remove_imported),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = SoftIvory
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -306,7 +396,7 @@ fun SettingsSheet(
                                 subtitle = if (src == VertexAvatarSource.CUSTOM_MOTHER_PHOTO) {
                                     "Sends your uploaded mother's photo PNG via avatar_config.customized_avatar"
                                 } else {
-                                    "Uses a prebuilt Vertex AI stock avatar name"
+                                    "Uses avatar_config.avatar_name (e.g., THILAGAVATHI or Ben)"
                                 },
                                 selected = settings.vertexAvatarSource == src,
                                 testTag = "vertex_source_${src.id}",
@@ -315,7 +405,9 @@ fun SettingsSheet(
                         }
                         if (settings.vertexAvatarSource == VertexAvatarSource.PREBUILT_AVATAR) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 SuggestedPrebuiltAvatars.forEach { avatarName ->
@@ -323,8 +415,12 @@ fun SettingsSheet(
                                     Surface(
                                         modifier = Modifier
                                             .clip(CircleShape)
-                                            .clickable { onUpdatePrebuiltAvatarName(avatarName) }
-                                            .minimumInteractiveComponentSize(),
+                                            .clickable {
+                                                avatarNameDraft = avatarName
+                                                onUpdatePrebuiltAvatarName(avatarName)
+                                            }
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("avatar_name_chip_${avatarName.lowercase()}"),
                                         shape = CircleShape,
                                         color = if (active) MarigoldGold.copy(alpha = 0.25f) else WarmEspresso,
                                         border = BorderStroke(
@@ -339,6 +435,39 @@ fun SettingsSheet(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                         )
                                     }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = avatarNameDraft,
+                                    onValueChange = { avatarNameDraft = it },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("avatar_name_input"),
+                                    label = { Text("avatar_name (e.g., THILAGAVATHI)") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = MarigoldGold,
+                                        unfocusedBorderColor = HairlineOutline
+                                    )
+                                )
+                                Button(
+                                    onClick = { onUpdatePrebuiltAvatarName(avatarNameDraft) },
+                                    modifier = Modifier
+                                        .height(50.dp)
+                                        .testTag("save_avatar_name_button"),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MarigoldGold,
+                                        contentColor = DeepSandalwood
+                                    )
+                                ) {
+                                    Text("Set", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -477,6 +606,27 @@ fun SettingsSheet(
                         checkedTrackColor = MarigoldGold
                     ),
                     modifier = Modifier.testTag("show_transcript_switch")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_show_lipsync_debug),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = JasmineCream
+                )
+                Switch(
+                    checked = isLipSyncDebugVisible,
+                    onCheckedChange = onToggleLipSyncDebug,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = DeepSandalwood,
+                        checkedTrackColor = MarigoldGold
+                    ),
+                    modifier = Modifier.testTag("show_lipsync_debug_switch")
                 )
             }
 

@@ -101,6 +101,7 @@ class CompositeLiveConversationGateway(
     ) {
         disconnect()
         val chosen = when (requestOptions.avatarEngine) {
+            AmmaAvatarEngine.AVATAR_3D_GLB,
             AmmaAvatarEngine.FIREBASE_MESH -> firebaseGateway
             AmmaAvatarEngine.VERTEX_LIVE_VIDEO -> vertexGateway
         }

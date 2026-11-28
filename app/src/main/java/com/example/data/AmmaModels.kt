@@ -46,7 +46,8 @@ enum class AmmaVoice(
     KORE("Kore", "Kore — Warm & Gentle", "Soft, nurturing and calm maternal tone"),
     AOEDE("Aoede", "Aoede — Expressive", "Melodic, warm and conversational"),
     LEDA("Leda", "Leda — Soft & Caring", "Patient, soothing and gentle cadence"),
-    VINDEMIATRIX("Vindemiatrix", "Vindemiatrix — Mature", "Steady, reassuring and wise");
+    VINDEMIATRIX("Vindemiatrix", "Vindemiatrix — Mature", "Steady, reassuring and wise"),
+    PUCK("Puck", "Puck — Clear & Lively", "Crisp, natural Gemini Live voice");
 
     companion object {
         fun fromName(name: String?): AmmaVoice =
@@ -85,17 +86,17 @@ enum class AvatarEmotion {
  */
 @Immutable
 data class FacialLandmarks(
-    val leftEyeX: Float = 0.453f,
-    val leftEyeY: Float = 0.415f,
-    val rightEyeX: Float = 0.562f,
-    val rightEyeY: Float = 0.413f,
+    val leftEyeX: Float = 0.418f,
+    val leftEyeY: Float = 0.191f,
+    val rightEyeX: Float = 0.555f,
+    val rightEyeY: Float = 0.186f,
     val eyeWidth: Float = 0.068f,
-    val mouthCenterX: Float = 0.511f,
-    val mouthCenterY: Float = 0.483f,
-    val mouthWidth: Float = 0.125f,
-    val chinY: Float = 0.532f,
-    val skinToneArgb: Int = 0xFF9C6E52.toInt(),
-    val lipToneArgb: Int = 0xFF8A5448.toInt(),
+    val mouthCenterX: Float = 0.494f,
+    val mouthCenterY: Float = 0.264f,
+    val mouthWidth: Float = 0.128f,
+    val chinY: Float = 0.308f,
+    val skinToneArgb: Int = 0xFFD9956C.toInt(),
+    val lipToneArgb: Int = 0xFFC24A4F.toInt(),
     val isAiDetected: Boolean = false
 ) {
     val faceCenterX: Float get() = (leftEyeX + rightEyeX) * 0.5f
@@ -162,6 +163,11 @@ enum class AmmaAvatarEngine(
     val displayName: String,
     val subtitle: String
 ) {
+    AVATAR_3D_GLB(
+        id = "avatar_3d_glb",
+        displayName = "3D Mother Avatar (amma.glb)",
+        subtitle = "Full-screen SceneView + Google Filament 3D character with blendshape & jaw lip-sync"
+    ),
     FIREBASE_MESH(
         id = "firebase_mesh",
         displayName = "Firebase AI Logic + 60 FPS Mesh",
@@ -175,7 +181,7 @@ enum class AmmaAvatarEngine(
 
     companion object {
         fun fromId(id: String?): AmmaAvatarEngine =
-            entries.firstOrNull { it.id == id } ?: FIREBASE_MESH
+            entries.firstOrNull { it.id == id } ?: AVATAR_3D_GLB
     }
 }
 
@@ -188,7 +194,7 @@ enum class VertexAvatarSource(
     val displayName: String
 ) {
     CUSTOM_MOTHER_PHOTO("custom_photo", "Uploaded Mother's Photo (customized_avatar)"),
-    PREBUILT_AVATAR("prebuilt", "Prebuilt Vertex Avatar (avatar_name)");
+    PREBUILT_AVATAR("prebuilt", "Named Avatar (avatar_name)");
 
     companion object {
         fun fromId(id: String?): VertexAvatarSource =
@@ -202,10 +208,11 @@ data class AmmaSettings(
     val voice: AmmaVoice = AmmaVoice.KORE,
     val petName: String = "கண்ணா",
     val customPortraitPath: String? = null,
+    val customGlbPath: String? = null,
     val landmarks: FacialLandmarks = FacialLandmarks(),
     val animationExpressiveness: Float = 0.85f,
     val showTranscript: Boolean = true,
-    val avatarEngine: AmmaAvatarEngine = AmmaAvatarEngine.FIREBASE_MESH,
+    val avatarEngine: AmmaAvatarEngine = AmmaAvatarEngine.AVATAR_3D_GLB,
     val vertexAvatarSource: VertexAvatarSource = VertexAvatarSource.CUSTOM_MOTHER_PHOTO,
-    val prebuiltAvatarName: String = "Ben"
+    val prebuiltAvatarName: String = "THILAGAVATHI"
 )

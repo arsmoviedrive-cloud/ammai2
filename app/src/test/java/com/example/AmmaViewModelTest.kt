@@ -196,6 +196,9 @@ class AmmaViewModelTest {
             flow.update { it.copy(vertexAvatarSource = source) }
         override suspend fun updatePrebuiltAvatarName(name: String) =
             flow.update { it.copy(prebuiltAvatarName = name) }
+
+        override suspend fun updateCustomGlbPath(filePath: String?) =
+            flow.update { it.copy(customGlbPath = filePath) }
     }
 
     private class FakeLiveGateway : LiveConversationGateway {
