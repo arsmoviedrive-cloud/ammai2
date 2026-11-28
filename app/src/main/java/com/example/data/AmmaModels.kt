@@ -204,6 +204,90 @@ enum class VertexAvatarSource(
     }
 }
 
+/**
+ * Five selectable app-wide font size tiers for Amma AI V6.
+ */
+enum class AppFontSize(
+    val id: String,
+    val label: String,
+    val scaleFactor: Float
+) {
+    EXTRA_SMALL("xs", "Extra Small", 0.82f),
+    SMALL("sm", "Small", 0.92f),
+    MEDIUM("md", "Medium", 1.00f),
+    LARGE("lg", "Large", 1.15f),
+    EXTRA_LARGE("xl", "Extra Large", 1.30f);
+
+    companion object {
+        fun fromId(id: String?): AppFontSize =
+            entries.firstOrNull { it.id == id } ?: MEDIUM
+    }
+}
+
+/**
+ * Six selectable UI localization languages for menus, buttons, settings, and status notices.
+ * Keeps Tamil and English voice conversation active regardless of UI language.
+ */
+enum class AppUiLanguage(
+    val id: String,
+    val nativeName: String,
+    val englishName: String
+) {
+    TAMIL("ta", "தமிழ்", "Tamil"),
+    ENGLISH("en", "English", "English"),
+    HINDI("hi", "हिन्दी", "Hindi"),
+    MALAYALAM("ml", "മലയാളം", "Malayalam"),
+    TELUGU("te", "తెలుగు", "Telugu"),
+    KANNADA("kn", "ಕನ್ನಡ", "Kannada");
+
+    companion object {
+        fun fromId(id: String?): AppUiLanguage =
+            entries.firstOrNull { it.id == id } ?: ENGLISH
+    }
+}
+
+/**
+ * Eight selectable text colour options (7 presets + custom colour picker).
+ */
+enum class AppFontColorPreset(
+    val id: String,
+    val label: String,
+    val colorArgb: Int
+) {
+    WHITE("white", "White", 0xFFFAF4EC.toInt()),
+    GOLDEN("golden", "Golden", 0xFFF6CB82.toInt()),
+    YELLOW("yellow", "Yellow", 0xFFFFE066.toInt()),
+    BLACK("black", "Black", 0xFF1A1412.toInt()),
+    PINK("pink", "Pink", 0xFFFFB3D9.toInt()),
+    LIGHT_BLUE("light_blue", "Light Blue", 0xFF9AD9FF.toInt()),
+    GREEN("green", "Green", 0xFF8BE8B0.toInt()),
+    CUSTOM("custom", "Custom Colour", 0xFFE8A849.toInt());
+
+    companion object {
+        fun fromId(id: String?): AppFontColorPreset =
+            entries.firstOrNull { it.id == id } ?: WHITE
+    }
+}
+
+/**
+ * Five selectable visual themes for Amma AI V6.
+ */
+enum class AppThemePreset(
+    val id: String,
+    val label: String
+) {
+    PREMIUM_GOLD("premium_gold", "Premium Gold Theme"),
+    DARK("dark", "Dark Theme"),
+    LIGHT("light", "Light Theme"),
+    ROSE_GOLD("rose_gold", "Rose Gold Theme"),
+    TRADITIONAL_TAMIL("traditional_tamil", "Traditional Tamil Theme");
+
+    companion object {
+        fun fromId(id: String?): AppThemePreset =
+            entries.firstOrNull { it.id == id } ?: PREMIUM_GOLD
+    }
+}
+
 @Immutable
 data class AmmaSettings(
     val language: AmmaLanguage = AmmaLanguage.TAMIL,
@@ -218,5 +302,18 @@ data class AmmaSettings(
     val vertexAvatarSource: VertexAvatarSource = VertexAvatarSource.CUSTOM_MOTHER_PHOTO,
     val prebuiltAvatarName: String = "THILAGAVATHI",
     val autoCheckUpdates: Boolean = true,
-    val dismissedUpdateVersion: String? = null
-)
+    val dismissedUpdateVersion: String? = null,
+    val hideAllButtons: Boolean = false,
+    val fontSize: AppFontSize = AppFontSize.MEDIUM,
+    val appUiLanguage: AppUiLanguage = AppUiLanguage.ENGLISH,
+    val fontColorPreset: AppFontColorPreset = AppFontColorPreset.WHITE,
+    val customFontColorArgb: Int = 0xFFE8A849.toInt(),
+    val themePreset: AppThemePreset = AppThemePreset.PREMIUM_GOLD
+) {
+    val resolvedFontColorArgb: Int
+        get() = if (fontColorPreset == AppFontColorPreset.CUSTOM) {
+            customFontColorArgb
+        } else {
+            fontColorPreset.colorArgb
+        }
+}

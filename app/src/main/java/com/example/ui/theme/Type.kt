@@ -130,3 +130,40 @@ val AmmaTypography = Typography(
         letterSpacing = 0.4.sp
     )
 )
+
+@androidx.compose.runtime.Immutable
+data class AmmaTamilTypography(
+    val greeting: TextStyle = TamilGreetingTextStyle,
+    val transcript: TextStyle = TamilTranscriptTextStyle,
+    val caption: TextStyle = TamilCaptionTextStyle
+)
+
+val LocalAmmaTamilTypography = androidx.compose.runtime.staticCompositionLocalOf {
+    AmmaTamilTypography()
+}
+
+private fun TextStyle.scaleBy(factor: Float): TextStyle = copy(
+    fontSize = (fontSize.value * factor).sp,
+    lineHeight = (lineHeight.value * factor).sp
+)
+
+fun scaledTamilTypography(scale: Float): AmmaTamilTypography = AmmaTamilTypography(
+    greeting = TamilGreetingTextStyle.scaleBy(scale),
+    transcript = TamilTranscriptTextStyle.scaleBy(scale),
+    caption = TamilCaptionTextStyle.scaleBy(scale)
+)
+
+fun scaledAmmaTypography(scale: Float): Typography = Typography(
+    displaySmall = AmmaTypography.displaySmall.scaleBy(scale),
+    headlineMedium = AmmaTypography.headlineMedium.scaleBy(scale),
+    headlineSmall = AmmaTypography.headlineSmall.scaleBy(scale),
+    titleLarge = AmmaTypography.titleLarge.scaleBy(scale),
+    titleMedium = AmmaTypography.titleMedium.scaleBy(scale),
+    titleSmall = AmmaTypography.titleSmall.scaleBy(scale),
+    bodyLarge = AmmaTypography.bodyLarge.scaleBy(scale),
+    bodyMedium = AmmaTypography.bodyMedium.scaleBy(scale),
+    bodySmall = AmmaTypography.bodySmall.scaleBy(scale),
+    labelLarge = AmmaTypography.labelLarge.scaleBy(scale),
+    labelMedium = AmmaTypography.labelMedium.scaleBy(scale),
+    labelSmall = AmmaTypography.labelSmall.scaleBy(scale)
+)

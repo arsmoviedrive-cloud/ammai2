@@ -8,7 +8,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.firebase.configureAppCheck
 import com.example.ui.AmmaConversationRoute
@@ -28,13 +30,22 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
 
-        // STEP 3: Render Amma AI Live Talking Mother Avatar UI
+        // STEP 3: Render Amma AI V6 with live persistent theme, font size, font colour & UI language
         setContent {
-            AmmaAiTheme {
+            val ammaViewModel: AmmaViewModel = viewModel(
+                factory = AmmaViewModel.provideFactory(application)
+            )
+            val uiState by ammaViewModel.uiState.collectAsStateWithLifecycle()
+            val settings = uiState.settings
+
+            AmmaAiTheme(
+                themePreset = settings.themePreset,
+                fontSize = settings.fontSize,
+                fontColorPreset = settings.fontColorPreset,
+                customFontColorArgb = settings.customFontColorArgb,
+                appUiLanguage = settings.appUiLanguage
+            ) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    val ammaViewModel: AmmaViewModel = viewModel(
-                        factory = AmmaViewModel.provideFactory(application)
-                    )
                     AmmaConversationRoute(viewModel = ammaViewModel)
                 }
             }

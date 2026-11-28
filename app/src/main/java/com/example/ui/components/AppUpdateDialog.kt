@@ -40,16 +40,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.ui.theme.DeepSandalwood
-import com.example.ui.theme.HairlineOutline
-import com.example.ui.theme.JasmineCream
+import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.ListeningEmerald
-import com.example.ui.theme.MarigoldGold
-import com.example.ui.theme.RoastedTeak
-import com.example.ui.theme.SoftAmberGlow
-import com.example.ui.theme.SoftIvory
-import com.example.ui.theme.WarmEspresso
-import com.example.ui.theme.WarmTaupe
+import com.example.ui.theme.LocalAmmaColors
 import com.example.update.AppUpdateInfo
 import com.example.update.AppUpdateState
 import com.example.update.GitHubAppUpdateChecker
@@ -66,17 +59,18 @@ fun AppUpdateDialog(
     onOpenGitHubUpdate: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = LocalAmmaColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("app_update_dialog"),
-        containerColor = WarmEspresso,
-        titleContentColor = SoftAmberGlow,
-        textContentColor = SoftIvory,
+        containerColor = colors.surface,
+        titleContentColor = colors.accentGlow,
+        textContentColor = colors.secondaryText,
         icon = {
             Icon(
                 imageVector = Icons.Default.SystemUpdate,
                 contentDescription = null,
-                tint = MarigoldGold,
+                tint = colors.accent,
                 modifier = Modifier.size(30.dp)
             )
         },
@@ -84,7 +78,7 @@ fun AppUpdateDialog(
             Text(
                 text = stringResource(R.string.update_dialog_title),
                 style = MaterialTheme.typography.headlineSmall,
-                color = SoftAmberGlow
+                color = colors.accentGlow
             )
         },
         text = {
@@ -97,8 +91,8 @@ fun AppUpdateDialog(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MarigoldGold.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, MarigoldGold.copy(alpha = 0.45f))
+                    color = colors.accent.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f))
                 ) {
                     Text(
                         text = stringResource(
@@ -107,7 +101,7 @@ fun AppUpdateDialog(
                             updateInfo.versionTag
                         ),
                         style = MaterialTheme.typography.labelMedium,
-                        color = SoftAmberGlow,
+                        color = colors.accentGlow,
                         modifier = Modifier
                             .padding(horizontal = 12.dp, vertical = 5.dp)
                             .testTag("update_version_badge")
@@ -117,14 +111,14 @@ fun AppUpdateDialog(
                 Text(
                     text = updateInfo.releaseTitle,
                     style = MaterialTheme.typography.titleSmall,
-                    color = JasmineCream
+                    color = colors.primaryText
                 )
 
                 if (updateInfo.releaseNotes.isNotBlank()) {
                     Text(
                         text = updateInfo.releaseNotes,
                         style = MaterialTheme.typography.bodySmall,
-                        color = SoftIvory
+                        color = colors.secondaryText
                     )
                 }
 
@@ -145,7 +139,7 @@ fun AppUpdateDialog(
                         GitHubAppUpdateChecker.REPO_GIT_URL
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = WarmTaupe
+                    color = colors.mutedText
                 )
             }
         },
@@ -157,8 +151,8 @@ fun AppUpdateDialog(
                     .testTag("update_open_github_button"),
                 shape = RoundedCornerShape(24.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MarigoldGold,
-                    contentColor = DeepSandalwood
+                    containerColor = colors.accent,
+                    contentColor = colors.onAccent
                 )
             ) {
                 Icon(
@@ -182,7 +176,7 @@ fun AppUpdateDialog(
             ) {
                 Text(
                     text = stringResource(R.string.update_action_later),
-                    color = WarmTaupe
+                    color = colors.mutedText
                 )
             }
         }
@@ -203,13 +197,16 @@ fun AppUpdatesSettingsCard(
     onOpenGitHubUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalAmmaColors.current
+    val strings = LocalAppStrings.current
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("settings_app_updates_card"),
-        shape = RoundedCornerShape(20.dp),
-        color = RoastedTeak,
-        border = BorderStroke(1.dp, HairlineOutline)
+        shape = RoundedCornerShape(22.dp),
+        color = colors.cardSurface,
+        border = BorderStroke(1.2.dp, colors.border)
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -227,31 +224,30 @@ fun AppUpdatesSettingsCard(
                     Icon(
                         imageVector = Icons.Default.SystemUpdate,
                         contentDescription = null,
-                        tint = MarigoldGold,
+                        tint = colors.accent,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = stringResource(R.string.settings_updates_section),
+                        text = strings.updatesSection,
                         style = MaterialTheme.typography.titleMedium,
-                        color = SoftAmberGlow
+                        color = colors.accentGlow
                     )
                 }
                 Text(
                     text = "v$currentVersion",
                     style = MaterialTheme.typography.labelMedium,
-                    color = WarmTaupe
+                    color = colors.mutedText
                 )
             }
 
             Text(
                 text = GitHubAppUpdateChecker.REPO_GIT_URL,
                 style = MaterialTheme.typography.bodySmall,
-                color = WarmTaupe,
+                color = colors.mutedText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
 
-            // Live status banner
             val statusText = when (updateState) {
                 is AppUpdateState.Idle ->
                     stringResource(R.string.update_status_idle)
@@ -267,9 +263,9 @@ fun AppUpdatesSettingsCard(
                     updateState.message
             }
             val statusTint = when (updateState) {
-                is AppUpdateState.UpdateAvailable -> MarigoldGold
+                is AppUpdateState.UpdateAvailable -> colors.accent
                 is AppUpdateState.UpToDate -> ListeningEmerald
-                else -> SoftIvory
+                else -> colors.secondaryText
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -279,7 +275,7 @@ fun AppUpdatesSettingsCard(
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = MarigoldGold
+                        color = colors.accent
                     )
                 } else if (updateState is AppUpdateState.UpToDate) {
                     Icon(
@@ -303,17 +299,17 @@ fun AppUpdatesSettingsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = stringResource(R.string.settings_auto_check_updates),
+                    text = strings.autoCheckUpdatesLabel,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = JasmineCream,
+                    color = colors.primaryText,
                     modifier = Modifier.weight(1f)
                 )
                 Switch(
                     checked = autoCheckUpdates,
                     onCheckedChange = onToggleAutoCheckUpdates,
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = DeepSandalwood,
-                        checkedTrackColor = MarigoldGold
+                        checkedThumbColor = colors.onAccent,
+                        checkedTrackColor = colors.accent
                     ),
                     modifier = Modifier.testTag("auto_check_updates_switch")
                 )
@@ -337,8 +333,8 @@ fun AppUpdatesSettingsCard(
                         .testTag("check_updates_now_button"),
                     shape = RoundedCornerShape(24.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MarigoldGold,
-                        contentColor = DeepSandalwood
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent
                     )
                 ) {
                     Icon(
@@ -348,7 +344,7 @@ fun AppUpdatesSettingsCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = stringResource(R.string.update_action_check_now),
+                        text = strings.checkNowLabel,
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1
                     )
@@ -361,12 +357,12 @@ fun AppUpdatesSettingsCard(
                         .height(48.dp)
                         .testTag("open_github_releases_button"),
                     shape = RoundedCornerShape(24.dp),
-                    border = BorderStroke(1.dp, HairlineOutline)
+                    border = BorderStroke(1.dp, colors.border)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                         contentDescription = null,
-                        tint = SoftAmberGlow,
+                        tint = colors.accentGlow,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -374,10 +370,10 @@ fun AppUpdatesSettingsCard(
                         text = if (updateState is AppUpdateState.UpdateAvailable) {
                             stringResource(R.string.update_action_get_update)
                         } else {
-                            stringResource(R.string.update_action_releases)
+                            strings.openReleasesLabel
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = SoftIvory,
+                        color = colors.secondaryText,
                         maxLines = 1
                     )
                 }

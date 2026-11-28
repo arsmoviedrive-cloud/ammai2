@@ -36,6 +36,10 @@ import com.example.data.AmmaLanguage
 import com.example.data.AmmaPreferencesRepository
 import com.example.data.AmmaSettings
 import com.example.data.AmmaVoice
+import com.example.data.AppFontColorPreset
+import com.example.data.AppFontSize
+import com.example.data.AppThemePreset
+import com.example.data.AppUiLanguage
 import com.example.data.AvatarAnimationState
 import com.example.data.AvatarEmotion
 import com.example.data.CallConnectionState
@@ -1036,6 +1040,50 @@ class AmmaViewModel(
         }
         if (enabled && _uiState.value.updateState is AppUpdateState.Idle) {
             checkForAppUpdates(userInitiated = false)
+        }
+    }
+
+    fun updateHideAllButtons(hide: Boolean) {
+        _uiState.update { it.copy(settings = it.settings.copy(hideAllButtons = hide)) }
+        viewModelScope.launch {
+            settingsStore.updateHideAllButtons(hide)
+        }
+    }
+
+    fun updateFontSize(fontSize: AppFontSize) {
+        _uiState.update { it.copy(settings = it.settings.copy(fontSize = fontSize)) }
+        viewModelScope.launch {
+            settingsStore.updateFontSize(fontSize)
+        }
+    }
+
+    fun updateAppUiLanguage(language: AppUiLanguage) {
+        _uiState.update { it.copy(settings = it.settings.copy(appUiLanguage = language)) }
+        viewModelScope.launch {
+            settingsStore.updateAppUiLanguage(language)
+        }
+    }
+
+    fun updateThemeAndFontColor(
+        themePreset: AppThemePreset,
+        fontColorPreset: AppFontColorPreset,
+        customFontColorArgb: Int
+    ) {
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(
+                    themePreset = themePreset,
+                    fontColorPreset = fontColorPreset,
+                    customFontColorArgb = customFontColorArgb
+                )
+            )
+        }
+        viewModelScope.launch {
+            settingsStore.updateThemeAndFontColor(
+                themePreset = themePreset,
+                fontColorPreset = fontColorPreset,
+                customFontColorArgb = customFontColorArgb
+            )
         }
     }
 

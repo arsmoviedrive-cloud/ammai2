@@ -43,10 +43,13 @@ import com.example.avatar.TalkingMode
 import com.example.avatar.TomEchoPhase
 import com.example.avatar.TouchReactionType
 import com.example.avatar.VoicePitchPreset
+import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.DeepSandalwood
 import com.example.ui.theme.HairlineOutline
 import com.example.ui.theme.JasmineCream
 import com.example.ui.theme.ListeningEmerald
+import com.example.ui.theme.LocalAmmaColors
+import com.example.ui.theme.LocalAmmaTamilTypography
 import com.example.ui.theme.MarigoldGold
 import com.example.ui.theme.SoftAmberGlow
 import com.example.ui.theme.SoftIvory
@@ -194,6 +197,9 @@ fun TalkingTomSideActionRail(
     onCyclePitchClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalAppStrings.current
+    val colors = LocalAmmaColors.current
+
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -204,21 +210,21 @@ fun TalkingTomSideActionRail(
         TomActionBubbleButton(
             icon = Icons.Default.Favorite,
             tint = Color(0xFFFF7A96),
-            label = stringResource(R.string.tom_action_love),
+            label = strings.actionLove,
             testTag = "tom_action_heart_button",
             onClick = onHeartClick
         )
         TomActionBubbleButton(
             icon = Icons.Default.LocalCafe,
-            tint = SoftAmberGlow,
-            label = stringResource(R.string.tom_action_coffee),
+            tint = colors.accentGlow,
+            label = strings.actionCoffee,
             testTag = "tom_action_coffee_button",
             onClick = onCoffeeClick
         )
         TomActionBubbleButton(
             icon = Icons.Default.SentimentVerySatisfied,
-            tint = MarigoldGold,
-            label = stringResource(R.string.tom_action_laugh),
+            tint = colors.accent,
+            label = strings.actionLaugh,
             testTag = "tom_action_laugh_button",
             onClick = onLaughClick
         )
@@ -242,10 +248,11 @@ private fun TomActionBubbleButton(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val colors = LocalAmmaColors.current
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = WarmGlassElevated,
+        color = colors.glassElevated,
         border = BorderStroke(1.dp, tint.copy(alpha = 0.55f)),
         modifier = Modifier.testTag(testTag)
     ) {
@@ -263,7 +270,7 @@ private fun TomActionBubbleButton(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = SoftIvory,
+                color = colors.primaryText,
                 maxLines = 1
             )
         }
@@ -283,6 +290,10 @@ fun TalkingTomModeSwitcher(
     onSelectMode: (TalkingMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalAmmaColors.current
+    val strings = LocalAppStrings.current
+    val tamilTypography = LocalAmmaTamilTypography.current
+
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -290,8 +301,8 @@ fun TalkingTomModeSwitcher(
     ) {
         Surface(
             shape = CircleShape,
-            color = WarmGlassSurface,
-            border = BorderStroke(1.dp, HairlineOutline),
+            color = colors.glassSurface,
+            border = BorderStroke(1.dp, colors.border),
             modifier = Modifier.testTag("talking_mode_switcher")
         ) {
             Row(
@@ -301,11 +312,16 @@ fun TalkingTomModeSwitcher(
             ) {
                 TalkingMode.entries.forEach { mode ->
                     val selected = selectedMode == mode
+                    val modeLabel = if (mode == TalkingMode.REPEAT_ECHO) {
+                        strings.modeTalkAndRepeat
+                    } else {
+                        strings.modeAiMotherChat
+                    }
                     Surface(
                         onClick = { onSelectMode(mode) },
                         modifier = Modifier.testTag("mode_tab_${mode.id}"),
                         shape = CircleShape,
-                        color = if (selected) MarigoldGold else Color.Transparent
+                        color = if (selected) colors.accent else Color.Transparent
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -319,13 +335,13 @@ fun TalkingTomModeSwitcher(
                                     Icons.Default.AutoAwesome
                                 },
                                 contentDescription = null,
-                                tint = if (selected) DeepSandalwood else SoftIvory,
+                                tint = if (selected) colors.onAccent else colors.primaryText,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = mode.label,
+                                text = modeLabel,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) DeepSandalwood else SoftIvory,
+                                color = if (selected) colors.onAccent else colors.primaryText,
                                 maxLines = 1
                             )
                         }
@@ -343,14 +359,14 @@ fun TalkingTomModeSwitcher(
             selectedMode == TalkingMode.REPEAT_ECHO && echoPhase == TomEchoPhase.LISTENING ->
                 stringResource(R.string.tom_phase_listening)
             selectedMode == TalkingMode.REPEAT_ECHO ->
-                stringResource(R.string.tom_tap_hint)
+                strings.talkingTomTapHint
             else -> null
         }
         if (hintText != null) {
             Text(
                 text = hintText,
-                style = TamilCaptionTextStyle,
-                color = WarmTaupe,
+                style = tamilTypography.caption,
+                color = colors.mutedText,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

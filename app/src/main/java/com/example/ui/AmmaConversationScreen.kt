@@ -17,6 +17,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,7 +51,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,9 +61,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -68,6 +78,10 @@ import com.example.avatar.LipSyncFrame
 import com.example.avatar.TalkingMode
 import com.example.avatar.TouchReactionType
 import com.example.data.AmmaAvatarEngine
+import com.example.data.AppFontColorPreset
+import com.example.data.AppFontSize
+import com.example.data.AppThemePreset
+import com.example.data.AppUiLanguage
 import com.example.data.AvatarAnimationState
 import com.example.data.CallConnectionState
 import com.example.data.VertexAvatarSource
@@ -85,14 +99,18 @@ import com.example.ui.components.TalkingTomSideActionRail
 import com.example.ui.components.TranscriptOverlay
 import com.example.update.AppUpdateState
 import com.example.update.GitHubAppUpdateChecker
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.ConnectingAmber
 import com.example.ui.theme.DeepSandalwood
 import com.example.ui.theme.EndCallCrimson
 import com.example.ui.theme.HairlineOutline
 import com.example.ui.theme.JasmineCream
 import com.example.ui.theme.ListeningEmerald
+import com.example.ui.theme.LocalAmmaColors
+import com.example.ui.theme.LocalAmmaTamilTypography
 import com.example.ui.theme.MarigoldGold
 import com.example.ui.theme.MutedSlate
 import com.example.ui.theme.SoftAmberGlow
@@ -224,6 +242,10 @@ fun AmmaConversationRoute(
         onCheckForUpdatesNow = { viewModel.checkForAppUpdates(userInitiated = true) },
         onDismissUpdateDialog = viewModel::dismissUpdatePrompt,
         onOpenUpdateUrl = openVerifiedGitHubUpdateUrl,
+        onToggleHideAllButtons = viewModel::updateHideAllButtons,
+        onApplyFontSize = viewModel::updateFontSize,
+        onSelectAppUiLanguage = viewModel::updateAppUiLanguage,
+        onApplyThemeAndFontColor = viewModel::updateThemeAndFontColor,
         onDismissError = viewModel::dismissError,
         modifier = modifier
     )
@@ -301,9 +323,36 @@ fun AmmaConversationContent(
     onCheckForUpdatesNow: () -> Unit = {},
     onDismissUpdateDialog: () -> Unit = {},
     onOpenUpdateUrl: (String) -> Unit = {},
+    onToggleHideAllButtons: (Boolean) -> Unit = {},
+    onApplyFontSize: (AppFontSize) -> Unit = {},
+    onSelectAppUiLanguage: (AppUiLanguage) -> Unit = {},
+    onApplyThemeAndFontColor: (AppThemePreset, AppFontColorPreset, Int) -> Unit = { _, _, _ -> },
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalAmmaColors.current
+    val strings = LocalAppStrings.current
+    val tamilTypography = LocalAmmaTamilTypography.current
+
+    // Hide All Buttons — Immersive Mode temporary reveal state (auto-hides after 5 seconds)
+    var immersiveControlsRevealed by remember { mutableStateOf(false) }
+    var immersiveRevealToken by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(uiState.settings.hideAllButtons) {
+        if (!uiState.settings.hideAllButtons) {
+            immersiveControlsRevealed = false
+        }
+    }
+
+    LaunchedEffect(uiState.settings.hideAllButtons, immersiveControlsRevealed, immersiveRevealToken) {
+        if (uiState.settings.hideAllButtons && immersiveControlsRevealed) {
+            delay(5_000L)
+            immersiveControlsRevealed = false
+        }
+    }
+
+    val isImmersiveHidden = uiState.settings.hideAllButtons && !immersiveControlsRevealed
+
     Box(modifier = modifier.fillMaxSize()) {
         // 1. Full-Screen Mother Avatar Layer (2D Interactive Portrait Mesh, 3D GLB, or Vertex Video)
         if (!uiState.isCalibrationMode &&
@@ -363,6 +412,54 @@ fun AmmaConversationContent(
                 onAutoDetect = onAutoDetectLandmarks,
                 onDone = { onToggleCalibration(false) }
             )
+        } else if (isImmersiveHidden) {
+            // Immersive Mode ("Hide All Buttons" ON): full-screen avatar + clean subtitles only.
+            // Single tap reveals controls for 5s; double-tap or downward swipe exits immersive mode.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        var dragAccumulator = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { dragAccumulator = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                dragAccumulator += dragAmount
+                                if (dragAccumulator > 140f) {
+                                    dragAccumulator = 0f
+                                    onToggleHideAllButtons(false)
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = {
+                                immersiveControlsRevealed = true
+                                immersiveRevealToken++
+                            },
+                            onDoubleTap = {
+                                onToggleHideAllButtons(false)
+                            }
+                        )
+                    }
+                    .semantics {
+                        onClick(label = strings.immersiveTapHint) {
+                            immersiveControlsRevealed = true
+                            immersiveRevealToken++
+                            true
+                        }
+                    }
+                    .testTag("immersive_gesture_surface")
+            ) {
+                ImmersiveSubtitlesOverlay(
+                    uiState = uiState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 22.dp)
+                        .widthIn(max = 600.dp)
+                )
+            }
         } else {
             // 2. Top Translucent Status Pill & Quick Actions
             Column(
@@ -374,6 +471,52 @@ fun AmmaConversationContent(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // When controls are temporarily revealed during Immersive Mode, offer 1-tap Exit + 5s notice
+                if (uiState.settings.hideAllButtons && immersiveControlsRevealed) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = { onToggleHideAllButtons(false) },
+                            shape = CircleShape,
+                            color = colors.accent,
+                            modifier = Modifier.testTag("exit_immersive_mode_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Visibility,
+                                    contentDescription = null,
+                                    tint = colors.onAccent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = strings.exitImmersiveMode,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onAccent
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.glassElevated,
+                            border = BorderStroke(1.dp, colors.border)
+                        ) {
+                            Text(
+                                text = strings.immersiveAutoHideBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.accentGlow,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
                 TopHudBar(
                     connectionState = uiState.connectionState,
                     isLipSyncDebugVisible = uiState.isLipSyncDebugVisible,
@@ -412,8 +555,8 @@ fun AmmaConversationContent(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = WarmGlassElevated,
-                        border = BorderStroke(1.dp, MarigoldGold.copy(alpha = 0.5f))
+                        color = colors.glassElevated,
+                        border = BorderStroke(1.dp, colors.border)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -423,12 +566,12 @@ fun AmmaConversationContent(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
-                                color = MarigoldGold
+                                color = colors.accent
                             )
                             Text(
                                 text = stringResource(R.string.calibration_detecting),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = SoftAmberGlow
+                                color = colors.accentGlow
                             )
                         }
                     }
@@ -503,6 +646,10 @@ fun AmmaConversationContent(
                 glbModelSource = uiState.glbModelSource,
                 isLipSyncDebugVisible = uiState.isLipSyncDebugVisible,
                 onToggleLipSyncDebug = { onToggleLipSyncDebug() },
+                onToggleHideAllButtons = onToggleHideAllButtons,
+                onApplyFontSize = onApplyFontSize,
+                onSelectAppUiLanguage = onSelectAppUiLanguage,
+                onApplyThemeAndFontColor = onApplyThemeAndFontColor,
                 onSelectLanguage = onSelectLanguage,
                 onSelectVoice = onSelectVoice,
                 onUpdatePetName = onUpdatePetName,
@@ -542,6 +689,70 @@ fun AmmaConversationContent(
 }
 
 @Composable
+private fun ImmersiveSubtitlesOverlay(
+    uiState: AmmaUiState,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAmmaColors.current
+    val strings = LocalAppStrings.current
+    val tamilTypography = LocalAmmaTamilTypography.current
+
+    val latestTranscript = uiState.transcripts.lastOrNull()
+    val subtitleText = latestTranscript?.text ?: if (uiState.settings.petName.isNotBlank() && uiState.settings.petName != "கண்ணா") {
+        "வணக்கம் ${uiState.settings.petName}! எப்படி இருக்கே? சாப்பிட்டியா?"
+    } else {
+        stringResource(R.string.sample_greeting_tamil)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("immersive_subtitles_overlay"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = colors.glassSurface,
+            border = BorderStroke(1.dp, colors.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = subtitleText,
+                    style = tamilTypography.transcript,
+                    color = colors.primaryText,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (latestTranscript == null) {
+                    Text(
+                        text = stringResource(R.string.sample_greeting_translation),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondaryText,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Text(
+            text = strings.immersiveTapHint,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.mutedText,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
 private fun TopHudBar(
     connectionState: CallConnectionState,
     isLipSyncDebugVisible: Boolean,
@@ -549,6 +760,10 @@ private fun TopHudBar(
     onUploadPhoto: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val colors = LocalAmmaColors.current
+    val strings = LocalAppStrings.current
+    val tamilTypography = LocalAmmaTamilTypography.current
+
     val infiniteTransition = rememberInfiniteTransition(label = "status_pulse")
     val dotAlpha by infiniteTransition.animateFloat(
         initialValue = 0.45f,
@@ -560,34 +775,34 @@ private fun TopHudBar(
         label = "dot_alpha"
     )
 
-    val (statusEn, statusTa, dotColor) = when (connectionState) {
+    val (statusPrimary, statusTa, dotColor) = when (connectionState) {
         CallConnectionState.IDLE -> Triple(
-            stringResource(R.string.status_idle),
+            strings.statusIdle,
             stringResource(R.string.status_idle_tamil),
-            MarigoldGold
+            colors.accent
         )
         CallConnectionState.CONNECTING -> Triple(
-            stringResource(R.string.status_connecting),
+            strings.statusConnecting,
             stringResource(R.string.status_connecting_tamil),
             ConnectingAmber
         )
         CallConnectionState.LISTENING -> Triple(
-            stringResource(R.string.status_listening),
+            strings.statusListening,
             stringResource(R.string.status_listening_tamil),
             ListeningEmerald
         )
         CallConnectionState.SPEAKING -> Triple(
-            stringResource(R.string.status_speaking),
+            strings.statusSpeaking,
             stringResource(R.string.status_speaking_tamil),
-            MarigoldGold
+            colors.accent
         )
         CallConnectionState.MUTED -> Triple(
-            stringResource(R.string.status_muted),
+            strings.statusMuted,
             stringResource(R.string.status_muted_tamil),
             MutedSlate
         )
         CallConnectionState.RECONNECTING -> Triple(
-            stringResource(R.string.status_reconnecting),
+            strings.statusReconnecting,
             stringResource(R.string.status_reconnecting_tamil),
             ConnectingAmber
         )
@@ -609,8 +824,8 @@ private fun TopHudBar(
                 .weight(1f, fill = false)
                 .testTag("live_status_pill"),
             shape = RoundedCornerShape(24.dp),
-            color = WarmGlassSurface,
-            border = BorderStroke(1.dp, HairlineOutline)
+            color = colors.glassSurface,
+            border = BorderStroke(1.dp, colors.border)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -629,16 +844,16 @@ private fun TopHudBar(
                 )
                 Column {
                     Text(
-                        text = statusEn,
+                        text = statusPrimary,
                         style = MaterialTheme.typography.labelLarge,
-                        color = JasmineCream,
+                        color = colors.primaryText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = statusTa,
-                        style = TamilCaptionTextStyle,
-                        color = WarmTaupe,
+                        style = tamilTypography.caption,
+                        color = colors.mutedText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -681,10 +896,11 @@ private fun TopActionCircleButton(
     isActive: Boolean = false,
     onClick: () -> Unit
 ) {
+    val colors = LocalAmmaColors.current
     Surface(
         shape = CircleShape,
-        color = if (isActive) MarigoldGold.copy(alpha = 0.24f) else WarmGlassSurface,
-        border = BorderStroke(1.dp, if (isActive) MarigoldGold else HairlineOutline)
+        color = if (isActive) colors.accent.copy(alpha = 0.24f) else colors.glassSurface,
+        border = BorderStroke(1.dp, if (isActive) colors.accent else colors.border)
     ) {
         IconButton(
             onClick = onClick,
@@ -695,7 +911,7 @@ private fun TopActionCircleButton(
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = if (isActive) SoftAmberGlow else SoftIvory,
+                tint = if (isActive) colors.accentGlow else colors.secondaryText,
                 modifier = Modifier.size(20.dp)
             )
         }

@@ -33,6 +33,14 @@ interface SettingsStore {
     suspend fun updateCustomGlbPath(filePath: String?)
     suspend fun updateAutoCheckUpdates(enabled: Boolean) {}
     suspend fun updateDismissedUpdateVersion(versionTag: String?) {}
+    suspend fun updateHideAllButtons(hide: Boolean) {}
+    suspend fun updateFontSize(fontSize: AppFontSize) {}
+    suspend fun updateAppUiLanguage(language: AppUiLanguage) {}
+    suspend fun updateThemeAndFontColor(
+        themePreset: AppThemePreset,
+        fontColorPreset: AppFontColorPreset,
+        customFontColorArgb: Int
+    ) {}
 }
 
 class AmmaPreferencesRepository(
@@ -52,6 +60,12 @@ class AmmaPreferencesRepository(
         val PREBUILT_AVATAR_NAME = stringPreferencesKey("prebuilt_avatar_name")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val DISMISSED_UPDATE_VERSION = stringPreferencesKey("dismissed_update_version")
+        val HIDE_ALL_BUTTONS = booleanPreferencesKey("v6_hide_all_buttons")
+        val FONT_SIZE = stringPreferencesKey("v6_font_size")
+        val APP_UI_LANGUAGE = stringPreferencesKey("v6_app_ui_language")
+        val FONT_COLOR_PRESET = stringPreferencesKey("v6_font_color_preset")
+        val CUSTOM_FONT_COLOR = intPreferencesKey("v6_custom_font_color_argb")
+        val THEME_PRESET = stringPreferencesKey("v6_theme_preset")
 
         val LEFT_EYE_X = floatPreferencesKey("lm_left_eye_x")
         val LEFT_EYE_Y = floatPreferencesKey("lm_left_eye_y")
@@ -96,7 +110,13 @@ class AmmaPreferencesRepository(
             vertexAvatarSource = VertexAvatarSource.fromId(prefs[Keys.VERTEX_AVATAR_SOURCE]),
             prebuiltAvatarName = prefs[Keys.PREBUILT_AVATAR_NAME]?.takeIf { it.isNotBlank() } ?: "THILAGAVATHI",
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
-            dismissedUpdateVersion = prefs[Keys.DISMISSED_UPDATE_VERSION]?.takeIf { it.isNotBlank() }
+            dismissedUpdateVersion = prefs[Keys.DISMISSED_UPDATE_VERSION]?.takeIf { it.isNotBlank() },
+            hideAllButtons = prefs[Keys.HIDE_ALL_BUTTONS] ?: false,
+            fontSize = AppFontSize.fromId(prefs[Keys.FONT_SIZE]),
+            appUiLanguage = AppUiLanguage.fromId(prefs[Keys.APP_UI_LANGUAGE]),
+            fontColorPreset = AppFontColorPreset.fromId(prefs[Keys.FONT_COLOR_PRESET]),
+            customFontColorArgb = prefs[Keys.CUSTOM_FONT_COLOR] ?: 0xFFE8A849.toInt(),
+            themePreset = AppThemePreset.fromId(prefs[Keys.THEME_PRESET])
         )
     }
 
@@ -170,6 +190,30 @@ class AmmaPreferencesRepository(
             } else {
                 prefs[Keys.DISMISSED_UPDATE_VERSION] = versionTag.trim()
             }
+        }
+    }
+
+    override suspend fun updateHideAllButtons(hide: Boolean) {
+        context.ammaDataStore.edit { it[Keys.HIDE_ALL_BUTTONS] = hide }
+    }
+
+    override suspend fun updateFontSize(fontSize: AppFontSize) {
+        context.ammaDataStore.edit { it[Keys.FONT_SIZE] = fontSize.id }
+    }
+
+    override suspend fun updateAppUiLanguage(language: AppUiLanguage) {
+        context.ammaDataStore.edit { it[Keys.APP_UI_LANGUAGE] = language.id }
+    }
+
+    override suspend fun updateThemeAndFontColor(
+        themePreset: AppThemePreset,
+        fontColorPreset: AppFontColorPreset,
+        customFontColorArgb: Int
+    ) {
+        context.ammaDataStore.edit { prefs ->
+            prefs[Keys.THEME_PRESET] = themePreset.id
+            prefs[Keys.FONT_COLOR_PRESET] = fontColorPreset.id
+            prefs[Keys.CUSTOM_FONT_COLOR] = customFontColorArgb
         }
     }
 

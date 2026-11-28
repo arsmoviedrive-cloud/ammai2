@@ -59,9 +59,12 @@ import com.example.data.AmmaLanguage
 import com.example.data.CallConnectionState
 import com.example.data.TranscriptEntry
 import com.example.data.TranscriptSpeaker
+import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.HairlineOutline
 import com.example.ui.theme.JasmineCream
 import com.example.ui.theme.ListeningEmerald
+import com.example.ui.theme.LocalAmmaColors
+import com.example.ui.theme.LocalAmmaTamilTypography
 import com.example.ui.theme.MarigoldGold
 import com.example.ui.theme.SoftAmberGlow
 import com.example.ui.theme.SoftIvory
@@ -127,6 +130,10 @@ fun TranscriptOverlay(
 private fun IdleGreetingCard(
     petName: String
 ) {
+    val colors = LocalAmmaColors.current
+    val strings = LocalAppStrings.current
+    val tamilTypography = LocalAmmaTamilTypography.current
+
     val greetingTamil = if (petName.isNotBlank() && petName != "கண்ணா") {
         "வணக்கம் $petName! எப்படி இருக்கே? சாப்பிட்டியா? என்னோட இன்னைக்கு என்ன பேசப் போற?"
     } else {
@@ -138,8 +145,8 @@ private fun IdleGreetingCard(
             .fillMaxWidth()
             .testTag("idle_greeting_card"),
         shape = RoundedCornerShape(26.dp),
-        color = WarmGlassSurface,
-        border = BorderStroke(1.dp, HairlineOutline)
+        color = colors.glassSurface,
+        border = BorderStroke(1.dp, colors.border)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -150,14 +157,14 @@ private fun IdleGreetingCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.amma_display_name),
+                    text = strings.ammaDisplayName,
                     style = MaterialTheme.typography.titleMedium,
-                    color = SoftAmberGlow
+                    color = colors.accentGlow
                 )
                 Surface(
                     shape = CircleShape,
-                    color = MarigoldGold.copy(alpha = 0.16f),
-                    border = BorderStroke(0.5.dp, MarigoldGold.copy(alpha = 0.4f))
+                    color = colors.accent.copy(alpha = 0.16f),
+                    border = BorderStroke(0.5.dp, colors.border)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -167,13 +174,13 @@ private fun IdleGreetingCard(
                         Icon(
                             imageVector = Icons.Default.AutoAwesome,
                             contentDescription = null,
-                            tint = MarigoldGold,
+                            tint = colors.accent,
                             modifier = Modifier.size(12.dp)
                         )
                         Text(
-                            text = stringResource(R.string.amma_companion_badge),
+                            text = strings.companionBadge,
                             style = MaterialTheme.typography.labelSmall,
-                            color = SoftAmberGlow,
+                            color = colors.accentGlow,
                             maxLines = 1
                         )
                     }
@@ -182,8 +189,8 @@ private fun IdleGreetingCard(
 
             Text(
                 text = "“$greetingTamil”",
-                style = TamilTranscriptTextStyle,
-                color = JasmineCream,
+                style = tamilTypography.transcript,
+                color = colors.primaryText,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -191,7 +198,7 @@ private fun IdleGreetingCard(
             Text(
                 text = stringResource(R.string.sample_greeting_translation),
                 style = MaterialTheme.typography.bodySmall,
-                color = WarmTaupe,
+                color = colors.secondaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -206,6 +213,8 @@ private fun LiveTranscriptCard(
     isExpanded: Boolean,
     onToggleExpand: () -> Unit
 ) {
+    val colors = LocalAmmaColors.current
+    val tamilTypography = LocalAmmaTamilTypography.current
     val listState = rememberLazyListState()
     LaunchedEffect(transcripts.size, transcripts.lastOrNull()?.text) {
         if (transcripts.isNotEmpty()) {
@@ -219,8 +228,8 @@ private fun LiveTranscriptCard(
             .animateContentSize()
             .testTag("transcript_panel"),
         shape = RoundedCornerShape(24.dp),
-        color = WarmGlassSurface,
-        border = BorderStroke(1.dp, HairlineOutline)
+        color = colors.glassSurface,
+        border = BorderStroke(1.dp, colors.border)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
@@ -237,12 +246,12 @@ private fun LiveTranscriptCard(
                     Text(
                         text = stringResource(R.string.transcript_title),
                         style = MaterialTheme.typography.labelLarge,
-                        color = SoftAmberGlow
+                        color = colors.accentGlow
                     )
                     Text(
                         text = "• ${language.nativeLabel}",
-                        style = TamilCaptionTextStyle,
-                        color = WarmTaupe
+                        style = tamilTypography.caption,
+                        color = colors.mutedText
                     )
                 }
 
@@ -255,7 +264,7 @@ private fun LiveTranscriptCard(
                     Icon(
                         imageVector = if (isExpanded) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
                         contentDescription = if (isExpanded) "Collapse transcript" else "Expand transcript",
-                        tint = SoftIvory
+                        tint = colors.secondaryText
                     )
                 }
             }
@@ -264,7 +273,7 @@ private fun LiveTranscriptCard(
                 Text(
                     text = stringResource(R.string.transcript_hint),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = WarmTaupe,
+                    color = colors.mutedText,
                     modifier = Modifier.padding(bottom = 6.dp)
                 )
             } else if (!isExpanded) {
@@ -292,13 +301,15 @@ private fun TranscriptRow(
     entry: TranscriptEntry,
     maxLines: Int
 ) {
+    val colors = LocalAmmaColors.current
+    val tamilTypography = LocalAmmaTamilTypography.current
     val isAmma = entry.speaker == TranscriptSpeaker.AMMA
     val label = if (isAmma) {
         stringResource(R.string.transcript_amma)
     } else {
         stringResource(R.string.transcript_you)
     }
-    val labelColor = if (isAmma) MarigoldGold else ListeningEmerald
+    val labelColor = if (isAmma) colors.accent else ListeningEmerald
 
     Column(
         modifier = Modifier
@@ -313,8 +324,8 @@ private fun TranscriptRow(
         )
         Text(
             text = entry.text,
-            style = TamilTranscriptTextStyle,
-            color = JasmineCream,
+            style = tamilTypography.transcript,
+            color = colors.primaryText,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis
         )
@@ -325,6 +336,8 @@ private fun TranscriptRow(
 private fun QuickMessageComposer(
     onSendText: (String) -> Unit
 ) {
+    val colors = LocalAmmaColors.current
+    val tamilTypography = LocalAmmaTamilTypography.current
     var draft by rememberSaveable { mutableStateOf("") }
 
     Surface(
@@ -332,8 +345,8 @@ private fun QuickMessageComposer(
             .fillMaxWidth()
             .testTag("text_composer_panel"),
         shape = RoundedCornerShape(22.dp),
-        color = WarmGlassElevated,
-        border = BorderStroke(1.dp, HairlineOutline)
+        color = colors.cardSurface,
+        border = BorderStroke(1.dp, colors.border)
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -347,19 +360,18 @@ private fun QuickMessageComposer(
             ) {
                 QuickTamilPrompts.forEachIndexed { idx, prompt ->
                     Surface(
+                        onClick = { onSendText(prompt) },
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onSendText(prompt) }
                             .minimumInteractiveComponentSize()
                             .testTag("quick_prompt_chip_$idx"),
                         shape = CircleShape,
-                        color = WarmEspresso,
-                        border = BorderStroke(1.dp, MarigoldGold.copy(alpha = 0.35f))
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.4f))
                     ) {
                         Text(
                             text = prompt,
-                            style = TamilCaptionTextStyle,
-                            color = SoftIvory,
+                            style = tamilTypography.caption,
+                            color = colors.primaryText,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                         )
                     }
@@ -380,16 +392,16 @@ private fun QuickMessageComposer(
                         Text(
                             text = stringResource(R.string.type_message_placeholder),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = WarmTaupe
+                            color = colors.mutedText
                         )
                     },
-                    textStyle = TamilTranscriptTextStyle.copy(color = JasmineCream),
+                    textStyle = tamilTypography.transcript.copy(color = colors.primaryText),
                     singleLine = true,
                     shape = RoundedCornerShape(18.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MarigoldGold,
-                        unfocusedBorderColor = HairlineOutline,
-                        cursorColor = MarigoldGold
+                        focusedBorderColor = colors.accent,
+                        unfocusedBorderColor = colors.border,
+                        cursorColor = colors.accent
                     ),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(
@@ -404,7 +416,7 @@ private fun QuickMessageComposer(
                 Spacer(modifier = Modifier.width(8.dp))
                 Surface(
                     shape = CircleShape,
-                    color = MarigoldGold
+                    color = colors.accent
                 ) {
                     IconButton(
                         onClick = {
@@ -420,7 +432,7 @@ private fun QuickMessageComposer(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
                             contentDescription = stringResource(R.string.action_send_message),
-                            tint = WarmEspresso
+                            tint = colors.onAccent
                         )
                     }
                 }

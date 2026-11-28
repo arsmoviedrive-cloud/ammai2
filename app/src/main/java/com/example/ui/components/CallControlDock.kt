@@ -52,11 +52,13 @@ import com.example.R
 import com.example.avatar.TalkingMode
 import com.example.avatar.TomEchoPhase
 import com.example.data.CallConnectionState
+import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.DeepSandalwood
 import com.example.ui.theme.EndCallCrimson
 import com.example.ui.theme.HairlineOutline
 import com.example.ui.theme.JasmineCream
 import com.example.ui.theme.ListeningEmerald
+import com.example.ui.theme.LocalAmmaColors
 import com.example.ui.theme.MarigoldGold
 import com.example.ui.theme.MutedSlate
 import com.example.ui.theme.SoftAmberGlow
@@ -86,6 +88,9 @@ fun CallControlDock(
     echoPhase: TomEchoPhase = TomEchoPhase.IDLE,
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalAmmaColors.current
+    val strings = LocalAppStrings.current
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -106,22 +111,22 @@ fun CallControlDock(
                             .height(58.dp)
                             .testTag("upload_photo_button"),
                         shape = RoundedCornerShape(29.dp),
-                        border = BorderStroke(1.dp, HairlineOutline),
+                        border = BorderStroke(1.dp, colors.border),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = WarmGlassSurface,
-                            contentColor = SoftIvory
+                            containerColor = colors.glassSurface,
+                            contentColor = colors.primaryText
                         ),
                         contentPadding = PaddingValues(horizontal = 18.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.AddAPhoto,
                             contentDescription = stringResource(R.string.action_change_photo),
-                            tint = SoftAmberGlow,
+                            tint = colors.accentGlow,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = stringResource(R.string.action_upload_photo),
+                            text = strings.uploadPhoto,
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -134,8 +139,8 @@ fun CallControlDock(
                             .testTag("start_conversation_button"),
                         shape = RoundedCornerShape(29.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MarigoldGold,
-                            contentColor = DeepSandalwood
+                            containerColor = colors.accent,
+                            contentColor = colors.onAccent
                         ),
                         contentPadding = PaddingValues(horizontal = 20.dp)
                     ) {
@@ -147,9 +152,9 @@ fun CallControlDock(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (talkingMode == TalkingMode.REPEAT_ECHO) {
-                                stringResource(R.string.action_start_talking_tom)
+                                strings.startTalkingTom
                             } else {
-                                stringResource(R.string.action_start_conversation)
+                                strings.startConversation
                             },
                             style = MaterialTheme.typography.labelLarge
                         )
