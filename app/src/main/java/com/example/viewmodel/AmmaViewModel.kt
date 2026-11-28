@@ -1,0 +1,937 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.R
+import com.example.audio.AndroidLiveAudioEngine
+import com.example.audio.LiveAudioEngine
+import com.example.avatar.AudioFrameMetrics
+import com.example.avatar.FacialLandmarkDetector
+import com.example.avatar.TamilVisemeEngine
+import com.example.data.AmmaAvatarEngine
+import com.example.data.AmmaLanguage
+import com.example.data.AmmaPreferencesRepository
+import com.example.data.AmmaSettings
+import com.example.data.AmmaVoice
+import com.example.data.AvatarAnimationState
+import com.example.data.AvatarEmotion
+import com.example.data.CallConnectionState
+import com.example.data.FacialLandmarks
+import com.example.data.SettingsStore
+import com.example.data.TranscriptEntry
+import com.example.data.TranscriptSpeaker
+import com.example.data.VertexAvatarSource
+import com.example.live.CompositeLiveConversationGateway
+import com.example.live.LiveConnectOptions
+import com.example.live.LiveConversationGateway
+import com.example.live.LiveSessionEvent
+import com.example.live.VertexLiveConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.sin
+import kotlin.random.Random
+
+private const val TAG = "AmmaViewModel"
+
+data class AmmaUiState(
+    val settings: AmmaSettings = AmmaSettings(),
+    val connectionState: CallConnectionState = CallConnectionState.IDLE,
+    val isMicMuted: Boolean = false,
+    val micLevel: Float = 0f,
+    val micSpectrum: List<Float> = List(7) { 0.08f },
+    val isAmmaSpeaking: Boolean = false,
+    val transcripts: List<TranscriptEntry> = emptyList(),
+    val isTranscriptExpanded: Boolean = false,
+    val isSettingsOpen: Boolean = false,
+    val isCalibrationMode: Boolean = false,
+    val isDetectingLandmarks: Boolean = false,
+    val isTextComposerOpen: Boolean = false,
+    val portraitBitmap: Bitmap? = null,
+    val latestVideoFrame: Bitmap? = null,
+    val videoFlushSignal: Int = 0,
+    val isVertexConfigured: Boolean = VertexLiveConfig().isConfigured,
+    val errorMessage: String? = null
+)
+
+/**
+ * Central MVVM ViewModel coordinating:
+ *  - Gemini Live API bidirectional audio streaming & Tamil/English transcripts
+ *  - Low-latency microphone capture & speaker playback with instant barge-in interruption
+ *  - Uploaded mother photograph persistence & AI facial landmark calibration
+ *  - 60 FPS organic avatar biomechanical loop (blinking, smiling, head motion, Tamil lip-sync)
+ */
+class AmmaViewModel(
+    private val appContext: Application?,
+    private val settingsStore: SettingsStore,
+    private val liveGateway: LiveConversationGateway,
+    private val audioEngine: LiveAudioEngine,
+    private val landmarkDetector: FacialLandmarkDetector = FacialLandmarkDetector(),
+    private val visemeEngine: TamilVisemeEngine = TamilVisemeEngine(),
+    private val startAnimationLoopOnInit: Boolean = true
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(AmmaUiState())
+    val uiState: StateFlow<AmmaUiState> = _uiState.asStateFlow()
+
+    private val _avatarAnimState = MutableStateFlow(AvatarAnimationState())
+    val avatarAnimState: StateFlow<AvatarAnimationState> = _avatarAnimState.asStateFlow()
+
+    private val _videoChunkFlow = MutableSharedFlow<ByteArray>(extraBufferCapacity = 64)
+    val videoChunkFlow: SharedFlow<ByteArray> = _videoChunkFlow.asSharedFlow()
+
+    @Volatile
+    private var isVideoSegmentPlaying = false
+
+    @Volatile
+    private var latestPlaybackMetrics = AudioFrameMetrics()
+
+    @Volatile
+    private var isAudioTrackPlaying = false
+
+    @Volatile
+    private var latestMicLevel = 0f
+
+    private var animationLoopJob: Job? = null
+    private var liveEventsJob: Job? = null
+    private var activeCallJob: Job? = null
+    private val transcriptIdSeq = AtomicLong(1L)
+
+    // Internal smoothing state for the 60 FPS biomechanical controller
+    private var smoothOpenness = 0f
+    private var smoothWidth = 0f
+    private var smoothRounding = 0f
+    private var smoothJaw = 0f
+    private var smoothSmile = 0.28f
+    private var smoothBrow = 0f
+    private var elapsedTimeSec = 0f
+    private var blinkCooldownSec = 2.4f
+    private var blinkProgressSec = -1f
+    private var pendingDoubleBlink = false
+
+    init {
+        observeSettings()
+        observeLiveEvents()
+        if (startAnimationLoopOnInit) {
+            startAvatarBiomechanicsLoop()
+        }
+    }
+
+    private fun observeSettings() {
+        viewModelScope.launch {
+            settingsStore.settingsFlow.collect { loaded ->
+                val prevPath = _uiState.value.settings.customPortraitPath
+                _uiState.update { it.copy(settings = loaded) }
+                if (_uiState.value.portraitBitmap == null || prevPath != loaded.customPortraitPath) {
+                    loadPortraitBitmap(loaded.customPortraitPath)
+                }
+            }
+        }
+    }
+
+    private fun observeLiveEvents() {
+        liveEventsJob?.cancel()
+        liveEventsJob = viewModelScope.launch {
+            liveGateway.events.collect { event ->
+                when (event) {
+                    is LiveSessionEvent.Connected -> {
+                        _uiState.update {
+                            it.copy(
+                                connectionState = if (it.isMicMuted) {
+                                    CallConnectionState.MUTED
+                                } else {
+                                    CallConnectionState.LISTENING
+                                },
+                                errorMessage = null
+                            )
+                        }
+                    }
+
+                    is LiveSessionEvent.AudioChunk -> {
+                        audioEngine.enqueuePlaybackPcm(event.pcm24kBytes)
+                        _uiState.update {
+                            if (it.connectionState != CallConnectionState.IDLE) {
+                                it.copy(
+                                    connectionState = CallConnectionState.SPEAKING,
+                                    isAmmaSpeaking = true
+                                )
+                            } else it
+                        }
+                    }
+
+                    is LiveSessionEvent.VideoChunk -> {
+                        _videoChunkFlow.tryEmit(event.bytes)
+                        _uiState.update {
+                            if (it.connectionState != CallConnectionState.IDLE) {
+                                it.copy(
+                                    connectionState = CallConnectionState.SPEAKING,
+                                    isAmmaSpeaking = true
+                                )
+                            } else it
+                        }
+                    }
+
+                    is LiveSessionEvent.VideoFrame -> {
+                        _uiState.update {
+                            if (it.connectionState != CallConnectionState.IDLE) {
+                                it.copy(
+                                    latestVideoFrame = event.bitmap,
+                                    connectionState = CallConnectionState.SPEAKING,
+                                    isAmmaSpeaking = true
+                                )
+                            } else it
+                        }
+                    }
+
+                    is LiveSessionEvent.InputTranscriptDelta -> {
+                        appendTranscriptDelta(TranscriptSpeaker.USER, event.text)
+                    }
+
+                    is LiveSessionEvent.OutputTranscriptDelta -> {
+                        visemeEngine.enqueueTranscriptDelta(event.text)
+                        appendTranscriptDelta(TranscriptSpeaker.AMMA, event.text)
+                    }
+
+                    is LiveSessionEvent.Interrupted -> {
+                        handleBargeInFlush()
+                    }
+
+                    is LiveSessionEvent.TurnComplete -> {
+                        finalizeOpenTranscripts()
+                        _uiState.update { state ->
+                            if (state.connectionState == CallConnectionState.SPEAKING &&
+                                !isAudioTrackPlaying &&
+                                !isVideoSegmentPlaying
+                            ) {
+                                state.copy(
+                                    connectionState = if (state.isMicMuted) {
+                                        CallConnectionState.MUTED
+                                    } else {
+                                        CallConnectionState.LISTENING
+                                    },
+                                    isAmmaSpeaking = false
+                                )
+                            } else state
+                        }
+                    }
+
+                    is LiveSessionEvent.Error -> {
+                        Log.e(TAG, "Gemini Live session error: ${event.message}")
+                        handleSessionFailure(event.message)
+                    }
+
+                    is LiveSessionEvent.Closed -> {
+                        if (_uiState.value.connectionState != CallConnectionState.IDLE) {
+                            endConversation()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Starts a real-time two-way voice conversation with Amma AI via Firebase AI Logic Gemini Live API.
+     */
+    fun startConversation() {
+        val current = _uiState.value.connectionState
+        if (current == CallConnectionState.CONNECTING ||
+            current == CallConnectionState.LISTENING ||
+            current == CallConnectionState.SPEAKING
+        ) {
+            return
+        }
+
+        activeCallJob?.cancel()
+        activeCallJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    connectionState = CallConnectionState.CONNECTING,
+                    isMicMuted = false,
+                    isAmmaSpeaking = false,
+                    errorMessage = null
+                )
+            }
+            visemeEngine.reset()
+            audioEngine.setMuted(false)
+
+            try {
+                val settings = _uiState.value.settings
+                audioEngine.startPlayback { metrics, playing ->
+                    latestPlaybackMetrics = metrics
+                    isAudioTrackPlaying = playing
+                    if (!playing && _uiState.value.connectionState == CallConnectionState.SPEAKING) {
+                        _uiState.update { state ->
+                            if (state.connectionState == CallConnectionState.SPEAKING) {
+                                state.copy(
+                                    connectionState = if (state.isMicMuted) {
+                                        CallConnectionState.MUTED
+                                    } else {
+                                        CallConnectionState.LISTENING
+                                    },
+                                    isAmmaSpeaking = false
+                                )
+                            } else state
+                        }
+                    }
+                }
+
+                liveGateway.connect(
+                    language = settings.language,
+                    voice = settings.voice,
+                    petName = settings.petName,
+                    requestOptions = LiveConnectOptions(
+                        avatarEngine = settings.avatarEngine,
+                        vertexAvatarSource = settings.vertexAvatarSource,
+                        prebuiltAvatarName = settings.prebuiltAvatarName,
+                        motherPortraitBitmap = _uiState.value.portraitBitmap
+                    )
+                )
+
+                audioEngine.startCapture(
+                    onMicChunk = { pcmBytes, metrics ->
+                        latestMicLevel = metrics.rmsNormalized
+                        updateMicVisuals(metrics.rmsNormalized)
+                        if (pcmBytes.isNotEmpty()) {
+                            viewModelScope.launch(Dispatchers.IO) {
+                                liveGateway.sendAudioChunk(pcmBytes)
+                            }
+                        }
+                    },
+                    onError = { micErr ->
+                        Log.e(TAG, "Microphone error: $micErr")
+                        _uiState.update { it.copy(errorMessage = micErr) }
+                    }
+                )
+
+                // Warmly invite Amma to speak her loving Tamil greeting immediately upon connect
+                liveGateway.triggerOpeningGreeting(
+                    language = settings.language,
+                    petName = settings.petName
+                )
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Gemini Live connection timed out", e)
+                handleSessionFailure("Connection to Amma timed out. Please check your internet and try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to start Amma Live conversation", e)
+                handleSessionFailure(
+                    e.localizedMessage ?: "Could not connect to Gemini Live. Please try again."
+                )
+            }
+        }
+    }
+
+    /**
+     * Ends the live call cleanly, releasing microphone, speaker, and Gemini Live WebSocket resources.
+     */
+    fun endConversation() {
+        activeCallJob?.cancel()
+        activeCallJob = null
+        audioEngine.stopAll()
+        visemeEngine.reset()
+        latestPlaybackMetrics = AudioFrameMetrics()
+        isAudioTrackPlaying = false
+        latestMicLevel = 0f
+
+        viewModelScope.launch {
+            liveGateway.disconnect()
+        }
+
+        _uiState.update {
+            it.copy(
+                connectionState = CallConnectionState.IDLE,
+                isMicMuted = false,
+                isAmmaSpeaking = false,
+                micLevel = 0f,
+                micSpectrum = List(7) { 0.08f },
+                isTextComposerOpen = false,
+                latestVideoFrame = null,
+                videoFlushSignal = it.videoFlushSignal + 1
+            )
+        }
+    }
+
+    fun onVideoPlaybackStateChanged(isPlaying: Boolean) {
+        isVideoSegmentPlaying = isPlaying
+        if (!isPlaying && !isAudioTrackPlaying) {
+            _uiState.update { state ->
+                if (state.connectionState == CallConnectionState.SPEAKING) {
+                    state.copy(
+                        connectionState = if (state.isMicMuted) {
+                            CallConnectionState.MUTED
+                        } else {
+                            CallConnectionState.LISTENING
+                        },
+                        isAmmaSpeaking = false
+                    )
+                } else state
+            }
+        }
+    }
+
+    /**
+     * Toggles microphone mute while keeping the live conversation active.
+     */
+    fun toggleMute() {
+        val state = _uiState.value
+        if (state.connectionState == CallConnectionState.IDLE ||
+            state.connectionState == CallConnectionState.CONNECTING
+        ) return
+
+        val nextMuted = !state.isMicMuted
+        audioEngine.setMuted(nextMuted)
+        if (nextMuted) {
+            latestMicLevel = 0f
+        }
+        _uiState.update {
+            it.copy(
+                isMicMuted = nextMuted,
+                micLevel = if (nextMuted) 0f else it.micLevel,
+                micSpectrum = if (nextMuted) List(7) { 0.08f } else it.micSpectrum,
+                connectionState = when {
+                    it.isAmmaSpeaking -> CallConnectionState.SPEAKING
+                    nextMuted -> CallConnectionState.MUTED
+                    else -> CallConnectionState.LISTENING
+                }
+            )
+        }
+    }
+
+    /**
+     * Immediately interrupts Amma mid-sentence (barge-in), flushing audio buffers so the user can speak.
+     */
+    fun interruptAmma() {
+        handleBargeInFlush()
+        if (_uiState.value.isMicMuted) {
+            toggleMute()
+        }
+    }
+
+    /**
+     * Sends a typed or quick-chip Tamil/English message into the active Gemini Live session.
+     * Useful in noisy rooms or emulator environments without a physical microphone.
+     */
+    fun sendTextMessage(message: String) {
+        val trimmed = message.trim()
+        if (trimmed.isEmpty()) return
+
+        val state = _uiState.value.connectionState
+        if (state == CallConnectionState.IDLE || state == CallConnectionState.ERROR) {
+            return
+        }
+
+        handleBargeInFlush()
+        appendTranscriptDelta(TranscriptSpeaker.USER, trimmed, forceNewEntry = true)
+        viewModelScope.launch {
+            try {
+                liveGateway.sendUserText(trimmed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to send message to Live session", e)
+                _uiState.update {
+                    it.copy(errorMessage = e.localizedMessage ?: "Could not send message.")
+                }
+            }
+        }
+    }
+
+    /**
+     * Imports the user's mother's uploaded photograph from Android Photo Picker into private storage,
+     * preserves her identity, and automatically detects eye/mouth facial landmarks.
+     */
+    fun importMotherPhoto(uri: Uri) {
+        val ctx = appContext ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isDetectingLandmarks = true, errorMessage = null) }
+            try {
+                val savedResult = withContext(Dispatchers.IO) {
+                    val decoded = decodeSampledBitmapFromUri(ctx, uri, maxSide = 1440)
+                        ?: throw IllegalStateException("Could not decode the selected photograph.")
+                    val targetFile = File(ctx.filesDir, "amma_mother_portrait.jpg")
+                    FileOutputStream(targetFile).use { out ->
+                        decoded.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                    }
+                    targetFile.absolutePath to decoded
+                }
+
+                val (savedPath, bitmap) = savedResult
+                _uiState.update { it.copy(portraitBitmap = bitmap) }
+
+                val detected = landmarkDetector.detectLandmarks(bitmap)
+                settingsStore.updateCustomPortrait(savedPath, detected)
+                _uiState.update { it.copy(isDetectingLandmarks = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to import mother photograph", e)
+                _uiState.update {
+                    it.copy(
+                        isDetectingLandmarks = false,
+                        errorMessage = e.localizedMessage ?: "Unable to load the selected photo."
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Re-runs Gemini Vision + on-device facial landmark detection on the currently active portrait.
+     */
+    fun autoDetectLandmarksOnCurrentPortrait() {
+        val bitmap = _uiState.value.portraitBitmap ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isDetectingLandmarks = true, errorMessage = null) }
+            try {
+                val detected = landmarkDetector.detectLandmarks(bitmap)
+                settingsStore.updateLandmarks(detected)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Auto landmark detection failed", e)
+                _uiState.update {
+                    it.copy(errorMessage = "Could not auto-detect face pins. You can drag them manually.")
+                }
+            } finally {
+                _uiState.update { it.copy(isDetectingLandmarks = false) }
+            }
+        }
+    }
+
+    fun restoreDefaultPortrait() {
+        viewModelScope.launch {
+            val ctx = appContext
+            if (ctx != null) {
+                withContext(Dispatchers.IO) {
+                    File(ctx.filesDir, "amma_mother_portrait.jpg").delete()
+                }
+            }
+            val defaultLandmarks = FacialLandmarks()
+            settingsStore.updateCustomPortrait(null, defaultLandmarks)
+            loadPortraitBitmap(null)
+        }
+    }
+
+    fun updateLandmarks(landmarks: FacialLandmarks) {
+        _uiState.update { it.copy(settings = it.settings.copy(landmarks = landmarks)) }
+        viewModelScope.launch {
+            settingsStore.updateLandmarks(landmarks)
+        }
+    }
+
+    fun updateLanguage(language: AmmaLanguage) {
+        viewModelScope.launch { settingsStore.updateLanguage(language) }
+    }
+
+    fun updateVoice(voice: AmmaVoice) {
+        viewModelScope.launch { settingsStore.updateVoice(voice) }
+    }
+
+    fun updatePetName(petName: String) {
+        viewModelScope.launch { settingsStore.updatePetName(petName) }
+    }
+
+    fun updateExpressiveness(value: Float) {
+        viewModelScope.launch { settingsStore.updateExpressiveness(value) }
+    }
+
+    fun updateShowTranscript(show: Boolean) {
+        viewModelScope.launch { settingsStore.updateShowTranscript(show) }
+    }
+
+    fun updateAvatarEngine(engine: AmmaAvatarEngine) {
+        viewModelScope.launch { settingsStore.updateAvatarEngine(engine) }
+    }
+
+    fun updateVertexAvatarSource(source: VertexAvatarSource) {
+        viewModelScope.launch { settingsStore.updateVertexAvatarSource(source) }
+    }
+
+    fun updatePrebuiltAvatarName(name: String) {
+        viewModelScope.launch { settingsStore.updatePrebuiltAvatarName(name) }
+    }
+
+    fun toggleSettings(open: Boolean) {
+        _uiState.update { it.copy(isSettingsOpen = open) }
+    }
+
+    fun toggleCalibrationMode(open: Boolean) {
+        _uiState.update {
+            it.copy(
+                isCalibrationMode = open,
+                isSettingsOpen = if (open) false else it.isSettingsOpen
+            )
+        }
+    }
+
+    fun toggleTranscriptExpanded() {
+        _uiState.update { it.copy(isTranscriptExpanded = !it.isTranscriptExpanded) }
+    }
+
+    fun toggleTextComposer() {
+        _uiState.update { it.copy(isTextComposerOpen = !it.isTextComposerOpen) }
+    }
+
+    fun dismissError() {
+        _uiState.update {
+            it.copy(
+                errorMessage = null,
+                connectionState = if (it.connectionState == CallConnectionState.ERROR) {
+                    CallConnectionState.IDLE
+                } else {
+                    it.connectionState
+                }
+            )
+        }
+    }
+
+    private fun handleBargeInFlush() {
+        audioEngine.flushPlayback()
+        visemeEngine.reset()
+        latestPlaybackMetrics = AudioFrameMetrics()
+        isAudioTrackPlaying = false
+        isVideoSegmentPlaying = false
+        finalizeOpenTranscripts()
+        _uiState.update { state ->
+            if (state.connectionState != CallConnectionState.IDLE) {
+                state.copy(
+                    connectionState = if (state.isMicMuted) {
+                        CallConnectionState.MUTED
+                    } else {
+                        CallConnectionState.LISTENING
+                    },
+                    isAmmaSpeaking = false,
+                    latestVideoFrame = null,
+                    videoFlushSignal = state.videoFlushSignal + 1
+                )
+            } else state
+        }
+    }
+
+    private fun handleSessionFailure(message: String) {
+        audioEngine.stopAll()
+        visemeEngine.reset()
+        latestPlaybackMetrics = AudioFrameMetrics()
+        isAudioTrackPlaying = false
+        viewModelScope.launch { liveGateway.disconnect() }
+        _uiState.update {
+            it.copy(
+                connectionState = CallConnectionState.ERROR,
+                isAmmaSpeaking = false,
+                micLevel = 0f,
+                errorMessage = message
+            )
+        }
+    }
+
+    private fun appendTranscriptDelta(
+        speaker: TranscriptSpeaker,
+        delta: String,
+        forceNewEntry: Boolean = false
+    ) {
+        if (delta.isEmpty()) return
+        _uiState.update { state ->
+            val current = state.transcripts.toMutableList()
+            val last = current.lastOrNull()
+            if (!forceNewEntry && last != null && last.speaker == speaker && !last.isFinal) {
+                val merged = mergeTranscriptChunks(last.text, delta)
+                current[current.lastIndex] = last.copy(text = merged)
+            } else {
+                // Finalize previous speaker's entry before starting new speaker's turn
+                if (last != null && !last.isFinal) {
+                    current[current.lastIndex] = last.copy(isFinal = true)
+                }
+                current.add(
+                    TranscriptEntry(
+                        id = transcriptIdSeq.getAndIncrement(),
+                        speaker = speaker,
+                        text = delta.trimStart(),
+                        isFinal = forceNewEntry
+                    )
+                )
+            }
+            val capped = if (current.size > 40) current.takeLast(40) else current
+            state.copy(transcripts = capped)
+        }
+    }
+
+    private fun finalizeOpenTranscripts() {
+        _uiState.update { state ->
+            if (state.transcripts.none { !it.isFinal }) return@update state
+            state.copy(transcripts = state.transcripts.map { it.copy(isFinal = true) })
+        }
+    }
+
+    private fun updateMicVisuals(rms: Float) {
+        val now = elapsedTimeSec
+        val spectrum = List(7) { idx ->
+            val centerBias = 1f - kotlin.math.abs(idx - 3) * 0.16f
+            val wave = 0.72f + 0.28f * sin(now * (7f + idx * 1.9f) + idx)
+            (0.10f + rms * centerBias * wave * 0.92f).coerceIn(0.08f, 1f)
+        }
+        _uiState.update { it.copy(micLevel = rms, micSpectrum = spectrum) }
+    }
+
+    /**
+     * 60 FPS biomechanical animation loop powering natural blinking, smiling, subtle head motion,
+     * chest breathing, and real-time Tamil lip-sync synchronized to live audio output.
+     */
+    private fun startAvatarBiomechanicsLoop() {
+        animationLoopJob?.cancel()
+        animationLoopJob = viewModelScope.launch {
+            var lastTickMs = System.currentTimeMillis()
+            while (isActive) {
+                val nowMs = System.currentTimeMillis()
+                val dt = ((nowMs - lastTickMs) / 1000f).coerceIn(0.008f, 0.05f)
+                lastTickMs = nowMs
+
+                stepAvatarBiomechanics(dt)
+                delay(16L) // ~60 FPS
+            }
+        }
+    }
+
+    /**
+     * Deterministic single-step advancement of avatar biomechanics (internal for unit tests).
+     */
+    internal fun stepAvatarBiomechanics(dt: Float) {
+        elapsedTimeSec += dt
+        val ui = _uiState.value
+        val expr = ui.settings.animationExpressiveness
+        val speakingNow = isAudioTrackPlaying ||
+            (ui.connectionState == CallConnectionState.SPEAKING && latestPlaybackMetrics.rmsNormalized > 0.03f)
+        val listeningNow = ui.connectionState == CallConnectionState.LISTENING && !ui.isMicMuted
+
+        // 1. Natural asymmetric eyelid blinking (65ms close, 20ms hold, 115ms open)
+        val blinkValue = advanceBlinkCurve(dt, speakingNow)
+
+        // 2. Synchronized Tamil Viseme + Live PCM Audio Lip Articulation
+        val targetViseme = visemeEngine.computeBlendedViseme(
+            deltaSec = dt,
+            audioMetrics = latestPlaybackMetrics,
+            isSpeaking = speakingNow,
+            expressiveness = expr
+        )
+        val openRate = if (targetViseme.openness > smoothOpenness) 0.46f else 0.26f
+        smoothOpenness += (targetViseme.openness - smoothOpenness) * openRate
+        smoothWidth += (targetViseme.width - smoothWidth) * 0.30f
+        smoothRounding += (targetViseme.rounding - smoothRounding) * 0.30f
+        smoothJaw += (targetViseme.jawDrop - smoothJaw) * openRate
+
+        // 3. Loving Maternal Smile & Micro-Expression Emotion State
+        val emotion = when {
+            ui.connectionState == CallConnectionState.CONNECTING -> AvatarEmotion.THINKING
+            speakingNow && latestPlaybackMetrics.rmsNormalized > 0.35f -> AvatarEmotion.SPEAKING_JOYFUL
+            speakingNow -> AvatarEmotion.SPEAKING_CARING
+            listeningNow -> AvatarEmotion.ATTENTIVE_LISTENING
+            else -> AvatarEmotion.WARM_IDLE
+        }
+
+        val targetSmile = when (emotion) {
+            AvatarEmotion.SPEAKING_JOYFUL -> 0.56f * expr
+            AvatarEmotion.SPEAKING_CARING -> 0.44f * expr
+            AvatarEmotion.ATTENTIVE_LISTENING -> (0.36f + latestMicLevel * 0.20f) * expr
+            AvatarEmotion.THINKING -> 0.22f
+            AvatarEmotion.WARM_IDLE -> (0.28f + 0.06f * sin(elapsedTimeSec * 0.7f)) * expr
+        }.coerceIn(0.12f, 0.78f)
+        smoothSmile += (targetSmile - smoothSmile) * 0.08f
+
+        val targetBrow = when {
+            speakingNow -> (0.14f + latestPlaybackMetrics.rmsNormalized * 0.42f) * expr
+            listeningNow && latestMicLevel > 0.18f -> (0.16f + latestMicLevel * 0.25f) * expr
+            else -> 0.04f * (0.5f + 0.5f * sin(elapsedTimeSec * 0.55f))
+        }.coerceIn(0f, 0.75f)
+        smoothBrow += (targetBrow - smoothBrow) * 0.12f
+
+        // 4. Organic Subtle Head Movements & Breathing Rhythm
+        val breath = sin(elapsedTimeSec * 1.35f) // ~4.6s calm maternal breath cycle
+        val idleTilt = sin(elapsedTimeSec * 0.52f) * 1.1f + sin(elapsedTimeSec * 1.13f) * 0.45f
+        val idleYaw = sin(elapsedTimeSec * 0.38f + 0.9f) * 1.6f
+        val idlePitch = sin(elapsedTimeSec * 0.64f) * 0.85f + breath * 0.35f
+
+        val speakNod = if (speakingNow) {
+            sin(elapsedTimeSec * 4.4f) * latestPlaybackMetrics.rmsNormalized * 2.1f * expr
+        } else 0f
+        val listenTilt = if (listeningNow) {
+            (1.4f + latestMicLevel * 1.8f) * expr
+        } else 0f
+
+        _avatarAnimState.value = AvatarAnimationState(
+            blinkLeft = blinkValue,
+            blinkRight = (blinkValue * 0.98f).coerceIn(0f, 1f),
+            smileIntensity = smoothSmile,
+            mouthOpenness = smoothOpenness.coerceIn(0f, 1f),
+            mouthWidth = smoothWidth.coerceIn(-0.9f, 0.9f),
+            lipRounding = smoothRounding.coerceIn(0f, 0.95f),
+            jawDrop = smoothJaw.coerceIn(0f, 1f),
+            headTiltDeg = (idleTilt + listenTilt) * expr,
+            headYawDeg = idleYaw * expr,
+            headPitchDeg = (idlePitch + speakNod) * expr,
+            breathingPhase = breath,
+            eyebrowLift = smoothBrow,
+            speakingEnergy = if (speakingNow) latestPlaybackMetrics.rmsNormalized else 0f,
+            listeningEnergy = if (listeningNow) latestMicLevel else 0f,
+            emotion = emotion
+        )
+    }
+
+    private fun advanceBlinkCurve(dt: Float, isSpeaking: Boolean): Float {
+        if (blinkProgressSec >= 0f) {
+            blinkProgressSec += dt
+            val closeDur = 0.065f
+            val holdDur = 0.025f
+            val openDur = 0.115f
+            val totalDur = closeDur + holdDur + openDur
+            return when {
+                blinkProgressSec < closeDur -> (blinkProgressSec / closeDur).coerceIn(0f, 1f)
+                blinkProgressSec < closeDur + holdDur -> 1f
+                blinkProgressSec < totalDur -> {
+                    val t = (blinkProgressSec - closeDur - holdDur) / openDur
+                    (1f - t * t).coerceIn(0f, 1f)
+                }
+                else -> {
+                    blinkProgressSec = -1f
+                    blinkCooldownSec = if (pendingDoubleBlink) {
+                        pendingDoubleBlink = false
+                        0.16f
+                    } else {
+                        val base = if (isSpeaking) 2.2f else 3.1f
+                        base + Random.nextFloat() * 2.3f
+                    }
+                    0f
+                }
+            }
+        } else {
+            blinkCooldownSec -= dt
+            if (blinkCooldownSec <= 0f) {
+                blinkProgressSec = 0f
+                pendingDoubleBlink = Random.nextFloat() < 0.18f
+            }
+            return 0f
+        }
+    }
+
+    private fun loadPortraitBitmap(customPath: String?) {
+        val ctx = appContext ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val bitmap = runCatching {
+                if (!customPath.isNullOrBlank() && File(customPath).exists()) {
+                    BitmapFactory.decodeFile(customPath)
+                } else {
+                    BitmapFactory.decodeResource(
+                        ctx.resources,
+                        R.drawable.img_amma_default_portrait_1795892215472
+                    )
+                }
+            }.getOrNull()
+
+            if (bitmap != null) {
+                _uiState.update { it.copy(portraitBitmap = bitmap) }
+            }
+        }
+    }
+
+    private fun decodeSampledBitmapFromUri(context: Application, uri: Uri, maxSide: Int): Bitmap? {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        val srcW = boundsOpts.outWidth
+        val srcH = boundsOpts.outHeight
+        if (srcW <= 0 || srcH <= 0) return null
+
+        var sampleSize = 1
+        while (maxOf(srcW, srcH) / sampleSize > maxSide * 2) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return null
+
+        val largest = maxOf(raw.width, raw.height)
+        if (largest <= maxSide) return raw
+
+        val scale = maxSide.toFloat() / largest.toFloat()
+        val matrix = Matrix().apply { postScale(scale, scale) }
+        val scaled = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+        if (scaled !== raw) raw.recycle()
+        return scaled
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        animationLoopJob?.cancel()
+        liveEventsJob?.cancel()
+        activeCallJob?.cancel()
+        audioEngine.stopAll()
+        viewModelScope.launch { liveGateway.disconnect() }
+    }
+
+    companion object {
+        internal fun mergeTranscriptChunks(existing: String, delta: String): String {
+            if (existing.isEmpty()) return delta.trimStart()
+            if (delta.isEmpty()) return existing
+            val needsSpace = !existing.endsWith(" ") &&
+                !delta.startsWith(" ") &&
+                !delta.startsWith(".") &&
+                !delta.startsWith(",") &&
+                !delta.startsWith("!") &&
+                !delta.startsWith("?") &&
+                !isTamilCombiningMark(delta.first()) &&
+                existing.last().isLetterOrDigit() &&
+                delta.first().isLetterOrDigit()
+            return if (needsSpace && delta.length > 2 && existing.endsWith(".")) {
+                "$existing $delta"
+            } else {
+                existing + delta
+            }
+        }
+
+        private fun isTamilCombiningMark(ch: Char): Boolean {
+            return ch in '\u0BBE'..'\u0BCD' || ch == '\u0BD7'
+        }
+
+        fun provideFactory(application: Application): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return AmmaViewModel(
+                        appContext = application,
+                        settingsStore = AmmaPreferencesRepository(application),
+                        liveGateway = CompositeLiveConversationGateway(),
+                        audioEngine = AndroidLiveAudioEngine(application)
+                    ) as T
+                }
+            }
+    }
+}

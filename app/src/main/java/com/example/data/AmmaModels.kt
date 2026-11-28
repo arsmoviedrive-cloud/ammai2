@@ -1,0 +1,211 @@
+package com.example.data
+
+import androidx.compose.runtime.Immutable
+
+/**
+ * Supported conversation language modes for Amma AI.
+ */
+enum class AmmaLanguage(
+    val id: String,
+    val displayName: String,
+    val nativeLabel: String,
+    val subtitle: String
+) {
+    TAMIL(
+        id = "ta",
+        displayName = "Chennai Tamil",
+        nativeLabel = "தமிழ்",
+        subtitle = "Natural spoken Chennai Tamil"
+    ),
+    BILINGUAL(
+        id = "ta-en",
+        displayName = "Tamil & English",
+        nativeLabel = "தமிழ் + English",
+        subtitle = "Warm everyday Tanglish blend"
+    ),
+    ENGLISH(
+        id = "en",
+        displayName = "Warm English",
+        nativeLabel = "English",
+        subtitle = "Gentle South Indian English with Tamil affection"
+    );
+
+    companion object {
+        fun fromId(id: String?): AmmaLanguage = entries.firstOrNull { it.id == id } ?: TAMIL
+    }
+}
+
+/**
+ * Curated mature, warm female Gemini Live prebuilt voices.
+ */
+enum class AmmaVoice(
+    val voiceName: String,
+    val displayName: String,
+    val toneDescription: String
+) {
+    KORE("Kore", "Kore — Warm & Gentle", "Soft, nurturing and calm maternal tone"),
+    AOEDE("Aoede", "Aoede — Expressive", "Melodic, warm and conversational"),
+    LEDA("Leda", "Leda — Soft & Caring", "Patient, soothing and gentle cadence"),
+    VINDEMIATRIX("Vindemiatrix", "Vindemiatrix — Mature", "Steady, reassuring and wise");
+
+    companion object {
+        fun fromName(name: String?): AmmaVoice =
+            entries.firstOrNull { it.voiceName.equals(name, ignoreCase = true) } ?: KORE
+    }
+}
+
+/**
+ * Connection and turn-taking lifecycle for the Gemini Live voice call.
+ */
+enum class CallConnectionState {
+    IDLE,
+    CONNECTING,
+    LISTENING,
+    SPEAKING,
+    MUTED,
+    RECONNECTING,
+    ERROR
+}
+
+/**
+ * Emotional expression state reflected by the mother avatar's cheeks, eyes, and head posture.
+ */
+enum class AvatarEmotion {
+    WARM_IDLE,
+    ATTENTIVE_LISTENING,
+    SPEAKING_JOYFUL,
+    SPEAKING_CARING,
+    THINKING
+}
+
+/**
+ * Normalized [0f..1f] facial anchor coordinates on the mother's photograph bitmap,
+ * used by the real-time 2D facial mesh deformer to animate her exact eyes, lips, and jaw.
+ * Default coordinates are calibrated to the bundled portrait (img_amma_default_portrait).
+ */
+@Immutable
+data class FacialLandmarks(
+    val leftEyeX: Float = 0.453f,
+    val leftEyeY: Float = 0.415f,
+    val rightEyeX: Float = 0.562f,
+    val rightEyeY: Float = 0.413f,
+    val eyeWidth: Float = 0.068f,
+    val mouthCenterX: Float = 0.511f,
+    val mouthCenterY: Float = 0.483f,
+    val mouthWidth: Float = 0.125f,
+    val chinY: Float = 0.532f,
+    val skinToneArgb: Int = 0xFF9C6E52.toInt(),
+    val lipToneArgb: Int = 0xFF8A5448.toInt(),
+    val isAiDetected: Boolean = false
+) {
+    val faceCenterX: Float get() = (leftEyeX + rightEyeX) * 0.5f
+    val eyeCenterY: Float get() = (leftEyeY + rightEyeY) * 0.5f
+    val eyeDistance: Float get() = kotlin.math.hypot(
+        (rightEyeX - leftEyeX).toDouble(),
+        (rightEyeY - leftEyeY).toDouble()
+    ).toFloat().coerceIn(0.06f, 0.45f)
+}
+
+/**
+ * Viseme target parameters for synchronized Tamil & English lip articulation.
+ */
+@Immutable
+data class VisemeShape(
+    val openness: Float = 0f,     // 0 = closed, 1 = wide open (அ/ஆ)
+    val width: Float = 0f,        // -1 = narrow/pursed (உ/ஊ/ஒ), +1 = wide smile/spread (இ/ஈ)
+    val rounding: Float = 0f,     // 0 = relaxed, 1 = rounded lips (உ/ஊ/ஓ)
+    val jawDrop: Float = 0f,      // 0 = closed jaw, 1 = lower jaw drop
+    val lipPress: Float = 0f      // 0 = neutral, 1 = bilabial closure (ப/ம/வ)
+)
+
+/**
+ * Real-time 60 FPS biomechanical state driving the animated mother portrait.
+ */
+@Immutable
+data class AvatarAnimationState(
+    val blinkLeft: Float = 0f,         // 0 = open, 1 = fully closed
+    val blinkRight: Float = 0f,
+    val smileIntensity: Float = 0.28f, // Warm baseline maternal smile
+    val mouthOpenness: Float = 0f,
+    val mouthWidth: Float = 0f,
+    val lipRounding: Float = 0f,
+    val jawDrop: Float = 0f,
+    val headTiltDeg: Float = 0f,       // Subtle Z-roll tilt
+    val headYawDeg: Float = 0f,        // Subtle Y-axis turn
+    val headPitchDeg: Float = 0f,      // Subtle X-axis nod
+    val breathingPhase: Float = 0f,    // -1..1 gentle chest rise
+    val eyebrowLift: Float = 0f,       // 0..1 gentle expressive brow raise
+    val speakingEnergy: Float = 0f,    // 0..1 live voice RMS energy
+    val listeningEnergy: Float = 0f,   // 0..1 live user mic RMS energy
+    val emotion: AvatarEmotion = AvatarEmotion.WARM_IDLE
+)
+
+enum class TranscriptSpeaker {
+    USER,
+    AMMA
+}
+
+@Immutable
+data class TranscriptEntry(
+    val id: Long,
+    val speaker: TranscriptSpeaker,
+    val text: String,
+    val isFinal: Boolean = true,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Selects which live talking avatar backend drives the conversation.
+ */
+enum class AmmaAvatarEngine(
+    val id: String,
+    val displayName: String,
+    val subtitle: String
+) {
+    FIREBASE_MESH(
+        id = "firebase_mesh",
+        displayName = "Firebase AI Logic + 60 FPS Mesh",
+        subtitle = "Instant zero-key Gemini Live audio with real-time facial mesh over her photo"
+    ),
+    VERTEX_LIVE_VIDEO(
+        id = "vertex_live_video",
+        displayName = "Vertex AI gemini-3.8-live Video",
+        subtitle = "Native 24 FPS live talking video stream via Vertex AI LlmBidiService WebSocket"
+    );
+
+    companion object {
+        fun fromId(id: String?): AmmaAvatarEngine =
+            entries.firstOrNull { it.id == id } ?: FIREBASE_MESH
+    }
+}
+
+/**
+ * Configures whether Vertex AI gemini-3.8-live sends the user's uploaded mother photo
+ * (`customized_avatar`) or a prebuilt stock avatar (`avatar_name`).
+ */
+enum class VertexAvatarSource(
+    val id: String,
+    val displayName: String
+) {
+    CUSTOM_MOTHER_PHOTO("custom_photo", "Uploaded Mother's Photo (customized_avatar)"),
+    PREBUILT_AVATAR("prebuilt", "Prebuilt Vertex Avatar (avatar_name)");
+
+    companion object {
+        fun fromId(id: String?): VertexAvatarSource =
+            entries.firstOrNull { it.id == id } ?: CUSTOM_MOTHER_PHOTO
+    }
+}
+
+@Immutable
+data class AmmaSettings(
+    val language: AmmaLanguage = AmmaLanguage.TAMIL,
+    val voice: AmmaVoice = AmmaVoice.KORE,
+    val petName: String = "கண்ணா",
+    val customPortraitPath: String? = null,
+    val landmarks: FacialLandmarks = FacialLandmarks(),
+    val animationExpressiveness: Float = 0.85f,
+    val showTranscript: Boolean = true,
+    val avatarEngine: AmmaAvatarEngine = AmmaAvatarEngine.FIREBASE_MESH,
+    val vertexAvatarSource: VertexAvatarSource = VertexAvatarSource.CUSTOM_MOTHER_PHOTO,
+    val prebuiltAvatarName: String = "Ben"
+)

@@ -1,0 +1,175 @@
+package com.example.ui.components
+
+import android.graphics.Bitmap
+import android.graphics.RectF
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.example.R
+import com.example.avatar.PortraitMeshRenderer
+import com.example.data.AvatarAnimationState
+import com.example.data.CallConnectionState
+import com.example.data.FacialLandmarks
+import com.example.ui.theme.DeepSandalwood
+import com.example.ui.theme.ListeningEmerald
+import com.example.ui.theme.MarigoldGold
+import com.example.ui.theme.SoftAmberGlow
+
+/**
+ * Computes the exact center-cropped destination rectangle [RectF] used to render [bitmapWidth]x[bitmapHeight]
+ * inside a canvas of [canvasWidth]x[canvasHeight], matching ContentScale.Crop biased gently upward so
+ * a mother's head and face stay framed clearly above the bottom controls.
+ */
+fun computePortraitCropRect(
+    bitmapWidth: Int,
+    bitmapHeight: Int,
+    canvasWidth: Float,
+    canvasHeight: Float
+): RectF {
+    if (bitmapWidth <= 0 || bitmapHeight <= 0 || canvasWidth <= 0f || canvasHeight <= 0f) {
+        return RectF(0f, 0f, canvasWidth, canvasHeight)
+    }
+    val bmpRatio = bitmapWidth.toFloat() / bitmapHeight.toFloat()
+    val canvasRatio = canvasWidth / canvasHeight
+
+    val drawW: Float
+    val drawH: Float
+    if (bmpRatio > canvasRatio) {
+        drawH = canvasHeight
+        drawW = canvasHeight * bmpRatio
+    } else {
+        drawW = canvasWidth
+        drawH = canvasWidth / bmpRatio
+    }
+    val left = (canvasWidth - drawW) * 0.5f
+    // Slight upward framing bias (38% instead of 50%) keeps eyes & lips comfortably centered above HUD
+    val top = (canvasHeight - drawH) * 0.38f
+    return RectF(left, top, left + drawW, top + drawH)
+}
+
+/**
+ * Full-screen live photorealistic mother avatar rendered with a 60 FPS GPU-deformable facial mesh,
+ * subtle 3D head motion, natural eyelid blinking, warm maternal smile, and synchronized Tamil lip-sync.
+ */
+@Composable
+fun AnimatedMotherAvatar(
+    bitmap: Bitmap?,
+    landmarks: FacialLandmarks,
+    animState: AvatarAnimationState,
+    connectionState: CallConnectionState,
+    isCalibrationMode: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val meshRenderer = remember { PortraitMeshRenderer() }
+    val avatarDesc = stringResource(R.string.avatar_content_description)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(DeepSandalwood)
+            .testTag("mother_avatar_canvas")
+            .semantics { contentDescription = avatarDesc }
+    ) {
+        // 1. Live GPU-Deformed Mother Photograph with Subtle 3D Perspective Head Motion
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    if (!isCalibrationMode) {
+                        // Gentle 3D camera perspective for organic head tilt, nod, and breathing
+                        cameraDistance = 18f * density
+                        rotationX = animState.headPitchDeg
+                        rotationY = animState.headYawDeg
+                        rotationZ = animState.headTiltDeg
+                        // Slight zoom prevents edge gaps during head motion + gentle breath expansion
+                        val breathScale = 1.045f + animState.breathingPhase * 0.005f
+                        scaleX = breathScale
+                        scaleY = breathScale
+                        translationY = -animState.breathingPhase * 2.5f * density
+                    }
+                }
+        ) {
+            if (bitmap != null && !bitmap.isRecycled) {
+                val drawRect = computePortraitCropRect(
+                    bitmapWidth = bitmap.width,
+                    bitmapHeight = bitmap.height,
+                    canvasWidth = size.width,
+                    canvasHeight = size.height
+                )
+                drawIntoCanvas { canvas ->
+                    meshRenderer.drawAnimatedPortrait(
+                        canvas = canvas.nativeCanvas,
+                        bitmap = bitmap,
+                        drawRect = drawRect,
+                        landmarks = landmarks,
+                        anim = if (isCalibrationMode) AvatarAnimationState(smileIntensity = 0f) else animState
+                    )
+                }
+            }
+        }
+
+        // 2. Cinematic Golden-Hour Scrim & Reactive Voice Aura (never obscures face center)
+        if (!isCalibrationMode) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                // Top scrim for crisp status bar & top action controls
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to DeepSandalwood.copy(alpha = 0.72f),
+                        0.18f to DeepSandalwood.copy(alpha = 0.28f),
+                        0.34f to Color.Transparent
+                    )
+                )
+
+                // Bottom scrim for effortless Tamil transcript & control dock contrast
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.48f to Color.Transparent,
+                        0.72f to DeepSandalwood.copy(alpha = 0.62f),
+                        1.0f to DeepSandalwood.copy(alpha = 0.94f)
+                    )
+                )
+
+                // Warm ambient golden-hour rim halo responding to Amma's live voice or user mic
+                val auraAlpha = when (connectionState) {
+                    CallConnectionState.SPEAKING ->
+                        (0.14f + animState.speakingEnergy * 0.24f).coerceIn(0.12f, 0.38f)
+                    CallConnectionState.LISTENING ->
+                        (0.08f + animState.listeningEnergy * 0.18f).coerceIn(0.06f, 0.28f)
+                    else -> 0.06f
+                }
+                val auraColor = when (connectionState) {
+                    CallConnectionState.SPEAKING -> MarigoldGold
+                    CallConnectionState.LISTENING -> ListeningEmerald
+                    else -> SoftAmberGlow
+                }
+
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            auraColor.copy(alpha = auraAlpha),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.5f, size.height * 0.92f),
+                        radius = size.width * 0.85f
+                    ),
+                    center = Offset(size.width * 0.5f, size.height * 0.92f),
+                    radius = size.width * 0.85f
+                )
+            }
+        }
+    }
+}

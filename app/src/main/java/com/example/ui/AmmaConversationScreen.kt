@@ -1,0 +1,595 @@
+package com.example.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FaceRetouchingNatural
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.AmmaAvatarEngine
+import com.example.data.AvatarAnimationState
+import com.example.data.CallConnectionState
+import com.example.data.VertexAvatarSource
+import com.example.ui.components.AnimatedMotherAvatar
+import com.example.ui.components.CallControlDock
+import com.example.ui.components.FaceCalibrationOverlay
+import com.example.ui.components.LiveVideoAvatarPlayer
+import com.example.ui.components.SettingsSheet
+import com.example.ui.components.TranscriptOverlay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import com.example.ui.theme.ConnectingAmber
+import com.example.ui.theme.DeepSandalwood
+import com.example.ui.theme.EndCallCrimson
+import com.example.ui.theme.HairlineOutline
+import com.example.ui.theme.JasmineCream
+import com.example.ui.theme.ListeningEmerald
+import com.example.ui.theme.MarigoldGold
+import com.example.ui.theme.MutedSlate
+import com.example.ui.theme.SoftAmberGlow
+import com.example.ui.theme.SoftIvory
+import com.example.ui.theme.TamilCaptionTextStyle
+import com.example.ui.theme.WarmEspresso
+import com.example.ui.theme.WarmGlassElevated
+import com.example.ui.theme.WarmGlassSurface
+import com.example.ui.theme.WarmTaupe
+import com.example.viewmodel.AmmaUiState
+import com.example.viewmodel.AmmaViewModel
+
+/**
+ * Primary Amma AI screen hosting the full-screen photorealistic talking mother avatar,
+ * live status indicator, zero-permission Photo Picker upload, runtime microphone permissions,
+ * Tamil/English live transcript, face landmark calibration, and settings sheet.
+ */
+@Composable
+fun AmmaConversationRoute(
+    viewModel: AmmaViewModel,
+    modifier: Modifier = Modifier
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val animState by viewModel.avatarAnimState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    var showMicRationaleDialog by remember { mutableStateOf(false) }
+
+    // Zero-permission Android Photo Picker (Google Play policy compliant)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importMotherPhoto(uri)
+        }
+    }
+
+    // Runtime RECORD_AUDIO permission request
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.startConversation()
+        } else {
+            showMicRationaleDialog = true
+        }
+    }
+
+    val requestStartCall: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.startConversation()
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val launchMotherPhotoPicker: () -> Unit = {
+        photoPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    AmmaConversationContent(
+        uiState = uiState,
+        animState = animState,
+        videoChunkFlow = viewModel.videoChunkFlow,
+        onVideoPlaybackStateChanged = viewModel::onVideoPlaybackStateChanged,
+        onStartConversation = requestStartCall,
+        onEndConversation = viewModel::endConversation,
+        onToggleMute = viewModel::toggleMute,
+        onInterruptAmma = viewModel::interruptAmma,
+        onToggleKeyboard = viewModel::toggleTextComposer,
+        onSendText = viewModel::sendTextMessage,
+        onToggleTranscriptExpand = viewModel::toggleTranscriptExpanded,
+        onUploadPhoto = launchMotherPhotoPicker,
+        onToggleCalibration = viewModel::toggleCalibrationMode,
+        onUpdateLandmarks = viewModel::updateLandmarks,
+        onAutoDetectLandmarks = viewModel::autoDetectLandmarksOnCurrentPortrait,
+        onOpenSettings = { viewModel.toggleSettings(true) },
+        onCloseSettings = { viewModel.toggleSettings(false) },
+        onSelectLanguage = viewModel::updateLanguage,
+        onSelectVoice = viewModel::updateVoice,
+        onUpdatePetName = viewModel::updatePetName,
+        onSelectAvatarEngine = viewModel::updateAvatarEngine,
+        onSelectVertexAvatarSource = viewModel::updateVertexAvatarSource,
+        onUpdatePrebuiltAvatarName = viewModel::updatePrebuiltAvatarName,
+        onRestoreDefaultPortrait = viewModel::restoreDefaultPortrait,
+        onUpdateExpressiveness = viewModel::updateExpressiveness,
+        onToggleShowTranscript = viewModel::updateShowTranscript,
+        onDismissError = viewModel::dismissError,
+        modifier = modifier
+    )
+
+    if (showMicRationaleDialog) {
+        AlertDialog(
+            onDismissRequest = { showMicRationaleDialog = false },
+            containerColor = WarmEspresso,
+            titleContentColor = SoftAmberGlow,
+            textContentColor = SoftIvory,
+            title = { Text(stringResource(R.string.mic_permission_title)) },
+            text = { Text(stringResource(R.string.mic_permission_rationale)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showMicRationaleDialog = false
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MarigoldGold,
+                        contentColor = DeepSandalwood
+                    )
+                ) {
+                    Text(stringResource(R.string.mic_permission_grant))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMicRationaleDialog = false }) {
+                    Text(stringResource(R.string.action_dismiss_error), color = WarmTaupe)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun AmmaConversationContent(
+    uiState: AmmaUiState,
+    animState: AvatarAnimationState,
+    videoChunkFlow: Flow<ByteArray> = emptyFlow(),
+    onVideoPlaybackStateChanged: (Boolean) -> Unit = {},
+    onStartConversation: () -> Unit,
+    onEndConversation: () -> Unit,
+    onToggleMute: () -> Unit,
+    onInterruptAmma: () -> Unit,
+    onToggleKeyboard: () -> Unit,
+    onSendText: (String) -> Unit,
+    onToggleTranscriptExpand: () -> Unit,
+    onUploadPhoto: () -> Unit,
+    onToggleCalibration: (Boolean) -> Unit,
+    onUpdateLandmarks: (com.example.data.FacialLandmarks) -> Unit,
+    onAutoDetectLandmarks: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onCloseSettings: () -> Unit,
+    onSelectLanguage: (com.example.data.AmmaLanguage) -> Unit,
+    onSelectVoice: (com.example.data.AmmaVoice) -> Unit,
+    onUpdatePetName: (String) -> Unit,
+    onSelectAvatarEngine: (AmmaAvatarEngine) -> Unit = {},
+    onSelectVertexAvatarSource: (VertexAvatarSource) -> Unit = {},
+    onUpdatePrebuiltAvatarName: (String) -> Unit = {},
+    onRestoreDefaultPortrait: () -> Unit,
+    onUpdateExpressiveness: (Float) -> Unit,
+    onToggleShowTranscript: (Boolean) -> Unit,
+    onDismissError: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier.fillMaxSize()) {
+        // 1. Full-Screen Live Photorealistic Talking Mother Avatar
+        AnimatedMotherAvatar(
+            bitmap = uiState.portraitBitmap,
+            landmarks = uiState.settings.landmarks,
+            animState = animState,
+            connectionState = uiState.connectionState,
+            isCalibrationMode = uiState.isCalibrationMode
+        )
+
+        // 1b. Native 24 FPS Vertex AI Live Video Avatar Layer (when Vertex engine is active)
+        if (!uiState.isCalibrationMode &&
+            uiState.settings.avatarEngine == AmmaAvatarEngine.VERTEX_LIVE_VIDEO &&
+            uiState.connectionState != CallConnectionState.IDLE
+        ) {
+            LiveVideoAvatarPlayer(
+                videoChunkFlow = videoChunkFlow,
+                latestVideoFrame = uiState.latestVideoFrame,
+                flushSignal = uiState.videoFlushSignal,
+                onPlaybackStateChanged = onVideoPlaybackStateChanged
+            )
+        }
+
+        if (uiState.isCalibrationMode) {
+            FaceCalibrationOverlay(
+                bitmap = uiState.portraitBitmap,
+                landmarks = uiState.settings.landmarks,
+                isDetecting = uiState.isDetectingLandmarks,
+                onLandmarksChange = onUpdateLandmarks,
+                onAutoDetect = onAutoDetectLandmarks,
+                onDone = { onToggleCalibration(false) }
+            )
+        } else {
+            // 2. Top Translucent Status Pill & Quick Actions
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TopHudBar(
+                    connectionState = uiState.connectionState,
+                    onUploadPhoto = onUploadPhoto,
+                    onCalibrateFace = { onToggleCalibration(true) },
+                    onOpenSettings = onOpenSettings
+                )
+
+                // Landmark auto-detection indicator
+                AnimatedVisibility(
+                    visible = uiState.isDetectingLandmarks,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = WarmGlassElevated,
+                        border = BorderStroke(1.dp, MarigoldGold.copy(alpha = 0.5f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MarigoldGold
+                            )
+                            Text(
+                                text = stringResource(R.string.calibration_detecting),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SoftAmberGlow
+                            )
+                        }
+                    }
+                }
+
+                // Transparent Error Banner (surfaces real connection / App Check / mic errors)
+                AnimatedVisibility(
+                    visible = !uiState.errorMessage.isNullOrBlank(),
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    ErrorBanner(
+                        message = uiState.errorMessage.orEmpty(),
+                        onRetry = onStartConversation,
+                        onDismiss = onDismissError
+                    )
+                }
+            }
+
+            // 3. Bottom Transcript Overlay & Conversation Control Dock
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                TranscriptOverlay(
+                    connectionState = uiState.connectionState,
+                    language = uiState.settings.language,
+                    petName = uiState.settings.petName,
+                    transcripts = uiState.transcripts,
+                    showTranscript = uiState.settings.showTranscript,
+                    isExpanded = uiState.isTranscriptExpanded,
+                    isTextComposerOpen = uiState.isTextComposerOpen,
+                    onToggleExpand = onToggleTranscriptExpand,
+                    onSendText = onSendText
+                )
+
+                CallControlDock(
+                    connectionState = uiState.connectionState,
+                    isMicMuted = uiState.isMicMuted,
+                    isAmmaSpeaking = uiState.isAmmaSpeaking,
+                    isTextComposerOpen = uiState.isTextComposerOpen,
+                    micSpectrum = uiState.micSpectrum,
+                    speakingEnergy = animState.speakingEnergy,
+                    onStartConversation = onStartConversation,
+                    onEndConversation = onEndConversation,
+                    onToggleMute = onToggleMute,
+                    onInterruptAmma = onInterruptAmma,
+                    onToggleKeyboard = onToggleKeyboard,
+                    onUploadPhoto = onUploadPhoto
+                )
+            }
+        }
+
+        // 4. Settings Bottom Sheet
+        if (uiState.isSettingsOpen) {
+            SettingsSheet(
+                settings = uiState.settings,
+                isVertexConfigured = uiState.isVertexConfigured,
+                onSelectLanguage = onSelectLanguage,
+                onSelectVoice = onSelectVoice,
+                onUpdatePetName = onUpdatePetName,
+                onSelectAvatarEngine = onSelectAvatarEngine,
+                onSelectVertexAvatarSource = onSelectVertexAvatarSource,
+                onUpdatePrebuiltAvatarName = onUpdatePrebuiltAvatarName,
+                onUploadPhoto = onUploadPhoto,
+                onCalibrateFace = { onToggleCalibration(true) },
+                onRestoreDefaultPortrait = onRestoreDefaultPortrait,
+                onUpdateExpressiveness = onUpdateExpressiveness,
+                onToggleShowTranscript = onToggleShowTranscript,
+                onDismiss = onCloseSettings
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopHudBar(
+    connectionState: CallConnectionState,
+    onUploadPhoto: () -> Unit,
+    onCalibrateFace: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "status_pulse")
+    val dotAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot_alpha"
+    )
+
+    val (statusEn, statusTa, dotColor) = when (connectionState) {
+        CallConnectionState.IDLE -> Triple(
+            stringResource(R.string.status_idle),
+            stringResource(R.string.status_idle_tamil),
+            MarigoldGold
+        )
+        CallConnectionState.CONNECTING -> Triple(
+            stringResource(R.string.status_connecting),
+            stringResource(R.string.status_connecting_tamil),
+            ConnectingAmber
+        )
+        CallConnectionState.LISTENING -> Triple(
+            stringResource(R.string.status_listening),
+            stringResource(R.string.status_listening_tamil),
+            ListeningEmerald
+        )
+        CallConnectionState.SPEAKING -> Triple(
+            stringResource(R.string.status_speaking),
+            stringResource(R.string.status_speaking_tamil),
+            MarigoldGold
+        )
+        CallConnectionState.MUTED -> Triple(
+            stringResource(R.string.status_muted),
+            stringResource(R.string.status_muted_tamil),
+            MutedSlate
+        )
+        CallConnectionState.RECONNECTING -> Triple(
+            stringResource(R.string.status_reconnecting),
+            stringResource(R.string.status_reconnecting_tamil),
+            ConnectingAmber
+        )
+        CallConnectionState.ERROR -> Triple(
+            "Connection issue",
+            "மீண்டும் முயற்சிக்கவும்",
+            EndCallCrimson
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Live Status Pill
+        Surface(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .testTag("live_status_pill"),
+            shape = RoundedCornerShape(24.dp),
+            color = WarmGlassSurface,
+            border = BorderStroke(1.dp, HairlineOutline)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(
+                            dotColor.copy(
+                                alpha = if (connectionState == CallConnectionState.IDLE) 0.9f else dotAlpha
+                            )
+                        )
+                )
+                Column {
+                    Text(
+                        text = statusEn,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = JasmineCream
+                    )
+                    Text(
+                        text = statusTa,
+                        style = TamilCaptionTextStyle,
+                        color = WarmTaupe
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        // Top Action Buttons (all >= 48dp accessible touch targets)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TopActionCircleButton(
+                icon = Icons.Default.AddAPhoto,
+                contentDescription = stringResource(R.string.action_change_photo),
+                testTag = "top_change_photo_button",
+                onClick = onUploadPhoto
+            )
+            TopActionCircleButton(
+                icon = Icons.Default.FaceRetouchingNatural,
+                contentDescription = stringResource(R.string.action_calibrate_face),
+                testTag = "top_calibrate_button",
+                onClick = onCalibrateFace
+            )
+            TopActionCircleButton(
+                icon = Icons.Default.Settings,
+                contentDescription = stringResource(R.string.action_open_settings),
+                testTag = "settings_button",
+                onClick = onOpenSettings
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopActionCircleButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = WarmGlassSurface,
+        border = BorderStroke(1.dp, HairlineOutline)
+    ) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag(testTag)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = SoftIvory,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ErrorBanner(
+    message: String,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("error_banner"),
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xE63B1414),
+        border = BorderStroke(1.dp, EndCallCrimson.copy(alpha = 0.7f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.ErrorOutline,
+                contentDescription = null,
+                tint = Color(0xFFFFB4AB),
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = JasmineCream,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = onRetry,
+                modifier = Modifier.testTag("error_retry_button")
+            ) {
+                Text(stringResource(R.string.action_retry), color = SoftAmberGlow)
+            }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("error_dismiss_button")
+            ) {
+                Text(stringResource(R.string.action_dismiss_error), color = WarmTaupe)
+            }
+        }
+    }
+}

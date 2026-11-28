@@ -1,0 +1,6 @@
+{
+  "name": "Amma AI",
+  "description": "Live talking Tamil mother avatar with real-time voice conversation and synchronized facial animation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

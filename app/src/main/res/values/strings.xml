@@ -1,0 +1,64 @@
+<resources>
+    <string name="app_name">Amma AI</string>
+    <string name="amma_display_name">Amma</string>
+    <string name="amma_companion_badge">AI Mother Companion</string>
+    <string name="sample_greeting_tamil">வணக்கம் கண்ணா! எப்படி இருக்கே? சாப்பிட்டியா? என்னோட இன்னைக்கு என்ன பேசப் போற?</string>
+    <string name="sample_greeting_translation">Hello dear! How are you? Have you eaten? What would you like to talk about with me today?</string>
+
+    <string name="action_start_conversation">Start Conversation</string>
+    <string name="action_end_conversation">End Conversation</string>
+    <string name="action_upload_photo">Mother\'s Photo</string>
+    <string name="action_change_photo">Change mother\'s photo</string>
+    <string name="action_calibrate_face">Calibrate eyes and mouth</string>
+    <string name="action_open_settings">Open settings</string>
+    <string name="action_mute_mic">Mute microphone</string>
+    <string name="action_unmute_mic">Unmute microphone</string>
+    <string name="action_interrupt_amma">Interrupt Amma</string>
+    <string name="action_toggle_keyboard">Type a message to Amma</string>
+    <string name="action_send_message">Send message</string>
+    <string name="action_dismiss_error">Dismiss</string>
+    <string name="action_retry">Try Again</string>
+
+    <string name="status_idle">Ready to talk</string>
+    <string name="status_idle_tamil">பேசத் தயாராக இருக்காங்க</string>
+    <string name="status_connecting">Connecting to Amma…</string>
+    <string name="status_connecting_tamil">இணைக்கப்படுகிறது…</string>
+    <string name="status_listening">Listening…</string>
+    <string name="status_listening_tamil">கேட்டுக்கிட்டிருக்காங்க…</string>
+    <string name="status_speaking">Amma is speaking</string>
+    <string name="status_speaking_tamil">அம்மா பேசுறாங்க…</string>
+    <string name="status_muted">Microphone muted</string>
+    <string name="status_muted_tamil">மைக் அணைக்கப்பட்டுள்ளது</string>
+    <string name="status_reconnecting">Reconnecting…</string>
+    <string name="status_reconnecting_tamil">மீண்டும் இணைக்கப்படுகிறது…</string>
+
+    <string name="mic_permission_title">Microphone Access Needed</string>
+    <string name="mic_permission_rationale">Amma AI listens to your voice through the microphone for real-time two-way Tamil and English conversation. Please allow microphone access to start talking.</string>
+    <string name="mic_permission_grant">Allow Microphone</string>
+
+    <string name="transcript_title">Live Transcript</string>
+    <string name="transcript_you">You</string>
+    <string name="transcript_amma">Amma</string>
+    <string name="transcript_hint">Speak naturally in Tamil or English, or tap a prompt below…</string>
+    <string name="type_message_placeholder">Type in Tamil or English…</string>
+
+    <string name="settings_title">Amma Settings</string>
+    <string name="settings_language_section">Conversation Language</string>
+    <string name="settings_voice_section">Amma\'s Voice</string>
+    <string name="settings_pet_name_section">Affectionate Name</string>
+    <string name="settings_pet_name_hint">How Amma addresses you (e.g., கண்ணா / Kanna)</string>
+    <string name="settings_avatar_section">Mother\'s Portrait &amp; Animation</string>
+    <string name="settings_expressiveness">Animation Expressiveness</string>
+    <string name="settings_show_transcript">Show Live Tamil Transcript</string>
+    <string name="settings_reset_portrait">Restore Default Portrait</string>
+    <string name="settings_architecture_title">How Live Talking Animation Works</string>
+    <string name="settings_architecture_body">Gemini Live API powers real-time two-way Tamil &amp; English voice streaming, barge-in interruption, and live transcripts, but does not generate custom-photo live video. To preserve your mother\'s exact identity, Amma AI pairs Gemini Live audio with an on-device 60 FPS facial mesh and Tamil viseme lip-sync engine that animates blinking, smiling, subtle head motion, and synchronized lip movement directly on her uploaded photograph.</string>
+    <string name="settings_companion_notice">Amma AI is a warm AI companion designed to speak like a caring Tamil mother. It never claims to be your real human mother.</string>
+
+    <string name="calibration_title">Align Eyes &amp; Mouth</string>
+    <string name="calibration_subtitle">Drag the glowing pins onto her eyes and lips so blinking and Tamil lip-sync align naturally.</string>
+    <string name="calibration_auto_detect">Auto-Detect with AI</string>
+    <string name="calibration_done">Save Alignment</string>
+    <string name="calibration_detecting">Detecting facial landmarks…</string>
+    <string name="avatar_content_description">Live animated portrait of Amma</string>
+</resources>
