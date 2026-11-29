@@ -308,7 +308,8 @@ data class AmmaSettings(
     val appUiLanguage: AppUiLanguage = AppUiLanguage.ENGLISH,
     val fontColorPreset: AppFontColorPreset = AppFontColorPreset.WHITE,
     val customFontColorArgb: Int = 0xFFE8A849.toInt(),
-    val themePreset: AppThemePreset = AppThemePreset.PREMIUM_GOLD
+    val themePreset: AppThemePreset = AppThemePreset.PREMIUM_GOLD,
+    val lastUpdateCheckedEpochMs: Long = 0L
 ) {
     val resolvedFontColorArgb: Int
         get() = if (fontColorPreset == AppFontColorPreset.CUSTOM) {

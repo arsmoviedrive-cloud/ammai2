@@ -1,4 +1,4 @@
-name: Publish Prebuilt Android APK
+name: Publish Amma AI Release Assets
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
       - main
       - master
     paths:
-      - "apk-distribution/app-debug.apk"
+      - "apk-distribution/**"
   workflow_dispatch:
 
 permissions:
@@ -14,29 +14,60 @@ permissions:
 
 jobs:
   publish-apk:
-    name: Validate & Publish Prebuilt Debug APK
+    name: Validate & Publish Amma AI Release Assets
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Validate prebuilt APK and SHA-256 checksum
-        id: validate_apk
+      - name: Validate prebuilt APK, source ZIP, and release.json
+        id: validate_assets
         shell: bash
         run: |
           set -euo pipefail
 
-          APK_PATH="apk-distribution/app-debug.apk"
-          SHA_PATH="apk-distribution/app-debug.apk.sha256"
-
-          if [[ ! -f "$APK_PATH" || ! -s "$APK_PATH" ]]; then
-            echo "::error::Prebuilt APK is missing or empty at $APK_PATH"
+          RELEASE_JSON="apk-distribution/release.json"
+          if [[ ! -f "$RELEASE_JSON" || ! -s "$RELEASE_JSON" ]]; then
+            echo "::error::Missing or empty $RELEASE_JSON"
             exit 1
           fi
 
-          if [[ ! -f "$SHA_PATH" || ! -s "$SHA_PATH" ]]; then
-            echo "::error::Checksum file is missing or empty at $SHA_PATH"
+          RELEASE_NAME="$(jq -r '.name' "$RELEASE_JSON")"
+          RELEASE_TAG_BASE="$(jq -r '.tag' "$RELEASE_JSON")"
+          APK_FILENAME="$(jq -r '.apk.name' "$RELEASE_JSON")"
+          APK_EXPECTED_SHA="$(jq -r '.apk.digest' "$RELEASE_JSON" | sed 's/^sha256://')"
+          ZIP_FILENAME="$(jq -r '.sourceZip.name' "$RELEASE_JSON")"
+          ZIP_EXPECTED_SHA="$(jq -r '.sourceZip.digest' "$RELEASE_JSON" | sed 's/^sha256://')"
+
+          APK_PATH="apk-distribution/${APK_FILENAME}"
+          ZIP_PATH="apk-distribution/${ZIP_FILENAME}"
+          ALIAS_APK_PATH="apk-distribution/app-debug.apk"
+          ALIAS_SHA_PATH="apk-distribution/app-debug.apk.sha256"
+
+          for required_file in "$APK_PATH" "$ZIP_PATH" "$ALIAS_APK_PATH" "$ALIAS_SHA_PATH"; do
+            if [[ ! -f "$required_file" || ! -s "$required_file" ]]; then
+              echo "::error::Required release file is missing or empty: $required_file"
+              exit 1
+            fi
+          done
+
+          # Validate ZIP & APK archive integrity
+          unzip -tq "$APK_PATH"
+          unzip -tq "$ZIP_PATH"
+          unzip -tq "$ALIAS_APK_PATH"
+
+          # Validate SHA-256 checksums against release.json and .sha256
+          APK_ACTUAL_SHA="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          ZIP_ACTUAL_SHA="$(sha256sum "$ZIP_PATH" | awk '{print $1}')"
+
+          if [[ "$APK_ACTUAL_SHA" != "$APK_EXPECTED_SHA" ]]; then
+            echo "::error::SHA-256 mismatch for $APK_PATH (expected $APK_EXPECTED_SHA, got $APK_ACTUAL_SHA)"
+            exit 1
+          fi
+
+          if [[ "$ZIP_ACTUAL_SHA" != "$ZIP_EXPECTED_SHA" ]]; then
+            echo "::error::SHA-256 mismatch for $ZIP_PATH (expected $ZIP_EXPECTED_SHA, got $ZIP_ACTUAL_SHA)"
             exit 1
           fi
 
@@ -45,55 +76,85 @@ jobs:
             sha256sum -c app-debug.apk.sha256
           )
 
-          unzip -tq "$APK_PATH"
-
-          APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
           APK_BYTES="$(stat -c '%s' "$APK_PATH")"
           APK_HUMAN_SIZE="$(numfmt --to=iec-i --suffix=B "$APK_BYTES" 2>/dev/null || ls -lh "$APK_PATH" | awk '{print $5}')"
+          ZIP_BYTES="$(stat -c '%s' "$ZIP_PATH")"
+          ZIP_HUMAN_SIZE="$(numfmt --to=iec-i --suffix=B "$ZIP_BYTES" 2>/dev/null || ls -lh "$ZIP_PATH" | awk '{print $5}')"
 
-          echo "sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
-          echo "bytes=${APK_BYTES}" >> "$GITHUB_OUTPUT"
-          echo "human_size=${APK_HUMAN_SIZE}" >> "$GITHUB_OUTPUT"
+          echo "release_name=${RELEASE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "release_tag_base=${RELEASE_TAG_BASE}" >> "$GITHUB_OUTPUT"
+          echo "apk_filename=${APK_FILENAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=${APK_ACTUAL_SHA}" >> "$GITHUB_OUTPUT"
+          echo "apk_bytes=${APK_BYTES}" >> "$GITHUB_OUTPUT"
+          echo "apk_human_size=${APK_HUMAN_SIZE}" >> "$GITHUB_OUTPUT"
+          echo "zip_filename=${ZIP_FILENAME}" >> "$GITHUB_OUTPUT"
+          echo "zip_sha256=${ZIP_ACTUAL_SHA}" >> "$GITHUB_OUTPUT"
+          echo "zip_human_size=${ZIP_HUMAN_SIZE}" >> "$GITHUB_OUTPUT"
 
-      - name: Publish GitHub Release with prebuilt APK
+      - name: Publish GitHub Release with APK, Source ZIP, and release.json
         id: publish_release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APK_SHA256: ${{ steps.validate_apk.outputs.sha256 }}
-          APK_BYTES: ${{ steps.validate_apk.outputs.bytes }}
-          APK_HUMAN_SIZE: ${{ steps.validate_apk.outputs.human_size }}
+          RELEASE_NAME: ${{ steps.validate_assets.outputs.release_name }}
+          RELEASE_TAG_BASE: ${{ steps.validate_assets.outputs.release_tag_base }}
+          APK_FILENAME: ${{ steps.validate_assets.outputs.apk_filename }}
+          APK_SHA256: ${{ steps.validate_assets.outputs.apk_sha256 }}
+          APK_BYTES: ${{ steps.validate_assets.outputs.apk_bytes }}
+          APK_HUMAN_SIZE: ${{ steps.validate_assets.outputs.apk_human_size }}
+          ZIP_FILENAME: ${{ steps.validate_assets.outputs.zip_filename }}
+          ZIP_SHA256: ${{ steps.validate_assets.outputs.zip_sha256 }}
+          ZIP_HUMAN_SIZE: ${{ steps.validate_assets.outputs.zip_human_size }}
         run: |
           set -euo pipefail
 
-          RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-          RELEASE_TITLE="Android Debug APK (${RELEASE_TAG})"
-          DIRECT_DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
+          # Use the canonical version tag (e.g. v1.0.1) if unused; otherwise use a unique build tag
+          if gh release view "$RELEASE_TAG_BASE" >/dev/null 2>&1; then
+            RELEASE_TAG="${RELEASE_TAG_BASE}-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          else
+            RELEASE_TAG="$RELEASE_TAG_BASE"
+          fi
+
           RELEASE_PAGE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
+          APK_DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${APK_FILENAME}"
+          LATEST_DEBUG_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
+          ZIP_DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${ZIP_FILENAME}"
 
           RELEASE_NOTES="$(cat <<EOF
-          Prebuilt Android debug APK compiled inside Google AI Studio and published automatically without rebuilding.
+          Prebuilt **${RELEASE_NAME}** release package compiled inside Google AI Studio and published automatically without rebuilding.
 
-          - **Asset**: \`app-debug.apk\`
-          - **Size**: ${APK_HUMAN_SIZE} (${APK_BYTES} bytes)
-          - **SHA-256**: \`${APK_SHA256}\`
-          - **Direct Latest Download**: ${DIRECT_DOWNLOAD_URL}
+          ### Assets
+          - **Android APK**: \`${APK_FILENAME}\` — ${APK_HUMAN_SIZE} (\`sha256:${APK_SHA256}\`)
+          - **Source Archive**: \`${ZIP_FILENAME}\` — ${ZIP_HUMAN_SIZE} (\`sha256:${ZIP_SHA256}\`)
+          - **Release Metadata**: \`release.json\`
+
+          ### Direct Latest Links
+          - ${APK_DOWNLOAD_URL}
+          - ${ZIP_DOWNLOAD_URL}
+          - ${LATEST_DEBUG_URL}
           EOF
           )"
 
-          gh release create "$RELEASE_TAG" "apk-distribution/app-debug.apk" \
-            --title "$RELEASE_TITLE" \
+          gh release create "$RELEASE_TAG" \
+            "apk-distribution/${APK_FILENAME}" \
+            "apk-distribution/${ZIP_FILENAME}" \
+            "apk-distribution/release.json" \
+            "apk-distribution/app-debug.apk" \
+            --title "$RELEASE_NAME" \
             --notes "$RELEASE_NOTES" \
             --latest
 
           {
-            echo "## Android Debug APK Published"
+            echo "## ${RELEASE_NAME} Published"
             echo ""
             echo "| Field | Value |"
             echo "| --- | --- |"
             echo "| **Release Tag** | \`${RELEASE_TAG}\` |"
-            echo "| **APK Size** | ${APK_HUMAN_SIZE} (${APK_BYTES} bytes) |"
-            echo "| **SHA-256** | \`${APK_SHA256}\` |"
+            echo "| **APK Asset** | \`${APK_FILENAME}\` (${APK_HUMAN_SIZE} / ${APK_BYTES} bytes) |"
+            echo "| **APK SHA-256** | \`${APK_SHA256}\` |"
+            echo "| **Source ZIP** | \`${ZIP_FILENAME}\` (${ZIP_HUMAN_SIZE}) |"
+            echo "| **Source SHA-256** | \`${ZIP_SHA256}\` |"
             echo "| **GitHub Release Page** | ${RELEASE_PAGE_URL} |"
-            echo "| **Direct Latest APK Download** | ${DIRECT_DOWNLOAD_URL} |"
+            echo "| **Direct APK Download** | ${APK_DOWNLOAD_URL} |"
+            echo "| **Direct Alias Download** | ${LATEST_DEBUG_URL} |"
           } >> "$GITHUB_STEP_SUMMARY"

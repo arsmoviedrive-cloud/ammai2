@@ -115,6 +115,7 @@ fun SettingsSheet(
     onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
     onCheckForUpdatesNow: () -> Unit = {},
     onOpenUpdateUrl: (String) -> Unit = {},
+    onOpenReleaseHistory: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
@@ -716,7 +717,9 @@ fun SettingsSheet(
                     updateState = updateState,
                     onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
                     onCheckForUpdatesNow = onCheckForUpdatesNow,
-                    onOpenGitHubUrl = onOpenUpdateUrl
+                    onOpenGitHubUrl = onOpenUpdateUrl,
+                    lastCheckedEpochMs = settings.lastUpdateCheckedEpochMs,
+                    onOpenReleaseHistory = onOpenReleaseHistory
                 )
 
                 HorizontalDivider(color = colors.border)

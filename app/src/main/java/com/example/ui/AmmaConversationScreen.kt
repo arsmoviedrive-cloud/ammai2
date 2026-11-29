@@ -92,6 +92,7 @@ import com.example.ui.components.CallControlDock
 import com.example.ui.components.FaceCalibrationOverlay
 import com.example.ui.components.LipSyncDebugPanel
 import com.example.ui.components.LiveVideoAvatarPlayer
+import com.example.ui.components.ReleaseHistoryDialog
 import com.example.ui.components.SettingsSheet
 import com.example.ui.components.TalkingTomModeSwitcher
 import com.example.ui.components.TalkingTomReactionEffectsLayer
@@ -242,6 +243,8 @@ fun AmmaConversationRoute(
         onCheckForUpdatesNow = { viewModel.checkForAppUpdates(userInitiated = true) },
         onDismissUpdateDialog = viewModel::dismissUpdatePrompt,
         onOpenUpdateUrl = openVerifiedGitHubUpdateUrl,
+        onOpenReleaseHistory = viewModel::openReleaseHistory,
+        onCloseReleaseHistory = viewModel::closeReleaseHistory,
         onToggleHideAllButtons = viewModel::updateHideAllButtons,
         onApplyFontSize = viewModel::updateFontSize,
         onSelectAppUiLanguage = viewModel::updateAppUiLanguage,
@@ -323,6 +326,8 @@ fun AmmaConversationContent(
     onCheckForUpdatesNow: () -> Unit = {},
     onDismissUpdateDialog: () -> Unit = {},
     onOpenUpdateUrl: (String) -> Unit = {},
+    onOpenReleaseHistory: () -> Unit = {},
+    onCloseReleaseHistory: () -> Unit = {},
     onToggleHideAllButtons: (Boolean) -> Unit = {},
     onApplyFontSize: (AppFontSize) -> Unit = {},
     onSelectAppUiLanguage: (AppUiLanguage) -> Unit = {},
@@ -668,6 +673,7 @@ fun AmmaConversationContent(
                 onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
                 onCheckForUpdatesNow = onCheckForUpdatesNow,
                 onOpenUpdateUrl = onOpenUpdateUrl,
+                onOpenReleaseHistory = onOpenReleaseHistory,
                 onDismiss = onCloseSettings
             )
         }
@@ -683,6 +689,17 @@ fun AmmaConversationContent(
                     onDismissUpdateDialog()
                 },
                 onDismiss = onDismissUpdateDialog
+            )
+        }
+
+        // 6. GitHub Release History Dialog
+        if (uiState.isReleaseHistoryOpen) {
+            ReleaseHistoryDialog(
+                isLoading = uiState.isLoadingReleaseHistory,
+                releases = uiState.releaseHistory,
+                errorMessage = uiState.releaseHistoryError,
+                onOpenGitHubUrl = onOpenUpdateUrl,
+                onDismiss = onCloseReleaseHistory
             )
         }
     }

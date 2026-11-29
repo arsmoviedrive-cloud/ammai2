@@ -108,6 +108,10 @@ data class AmmaUiState(
     val isVertexConfigured: Boolean = VertexLiveConfig().isConfigured,
     val currentVersionName: String = BuildConfig.VERSION_NAME,
     val updateState: AppUpdateState = AppUpdateState.Idle,
+    val isReleaseHistoryOpen: Boolean = false,
+    val isLoadingReleaseHistory: Boolean = false,
+    val releaseHistory: List<com.example.update.AppUpdateInfo> = emptyList(),
+    val releaseHistoryError: String? = null,
     val errorMessage: String? = null
 )
 
@@ -1012,7 +1016,7 @@ class AmmaViewModel(
                 }
 
                 is AppUpdateCheckResult.UpToDate ->
-                    AppUpdateState.UpToDate(currentVersionName)
+                    AppUpdateState.UpToDate(currentVersionName, result.latestInfo)
 
                 is AppUpdateCheckResult.NoReleasesPublished ->
                     AppUpdateState.NoReleasesPublished(currentVersionName)
@@ -1020,8 +1024,50 @@ class AmmaViewModel(
                 is AppUpdateCheckResult.Failure ->
                     AppUpdateState.Error(result.reason)
             }
-            _uiState.update { it.copy(updateState = newState) }
+            val checkedAtMs = System.currentTimeMillis()
+            _uiState.update {
+                it.copy(
+                    updateState = newState,
+                    settings = it.settings.copy(lastUpdateCheckedEpochMs = checkedAtMs)
+                )
+            }
+            settingsStore.updateLastUpdateCheckedEpochMs(checkedAtMs)
         }
+    }
+
+    fun openReleaseHistory() {
+        _uiState.update {
+            it.copy(
+                isReleaseHistoryOpen = true,
+                isLoadingReleaseHistory = true,
+                releaseHistoryError = null
+            )
+        }
+        viewModelScope.launch {
+            when (val res = updateChecker.fetchReleaseHistory(limit = 10)) {
+                is com.example.update.ReleaseHistoryResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingReleaseHistory = false,
+                            releaseHistory = res.releases,
+                            releaseHistoryError = null
+                        )
+                    }
+                }
+                is com.example.update.ReleaseHistoryResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingReleaseHistory = false,
+                            releaseHistoryError = res.reason
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun closeReleaseHistory() {
+        _uiState.update { it.copy(isReleaseHistoryOpen = false) }
     }
 
     fun dismissUpdatePrompt() {

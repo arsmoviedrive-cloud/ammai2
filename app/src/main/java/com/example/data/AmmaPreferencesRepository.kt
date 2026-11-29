@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -41,6 +42,7 @@ interface SettingsStore {
         fontColorPreset: AppFontColorPreset,
         customFontColorArgb: Int
     ) {}
+    suspend fun updateLastUpdateCheckedEpochMs(epochMs: Long) {}
 }
 
 class AmmaPreferencesRepository(
@@ -66,6 +68,7 @@ class AmmaPreferencesRepository(
         val FONT_COLOR_PRESET = stringPreferencesKey("v6_font_color_preset")
         val CUSTOM_FONT_COLOR = intPreferencesKey("v6_custom_font_color_argb")
         val THEME_PRESET = stringPreferencesKey("v6_theme_preset")
+        val LAST_UPDATE_CHECKED_MS = longPreferencesKey("v10_last_update_checked_ms")
 
         val LEFT_EYE_X = floatPreferencesKey("lm_left_eye_x")
         val LEFT_EYE_Y = floatPreferencesKey("lm_left_eye_y")
@@ -116,7 +119,8 @@ class AmmaPreferencesRepository(
             appUiLanguage = AppUiLanguage.fromId(prefs[Keys.APP_UI_LANGUAGE]),
             fontColorPreset = AppFontColorPreset.fromId(prefs[Keys.FONT_COLOR_PRESET]),
             customFontColorArgb = prefs[Keys.CUSTOM_FONT_COLOR] ?: 0xFFE8A849.toInt(),
-            themePreset = AppThemePreset.fromId(prefs[Keys.THEME_PRESET])
+            themePreset = AppThemePreset.fromId(prefs[Keys.THEME_PRESET]),
+            lastUpdateCheckedEpochMs = prefs[Keys.LAST_UPDATE_CHECKED_MS] ?: 0L
         )
     }
 
@@ -215,6 +219,10 @@ class AmmaPreferencesRepository(
             prefs[Keys.FONT_COLOR_PRESET] = fontColorPreset.id
             prefs[Keys.CUSTOM_FONT_COLOR] = customFontColorArgb
         }
+    }
+
+    override suspend fun updateLastUpdateCheckedEpochMs(epochMs: Long) {
+        context.ammaDataStore.edit { it[Keys.LAST_UPDATE_CHECKED_MS] = epochMs.coerceAtLeast(0L) }
     }
 
     private fun writeLandmarks(

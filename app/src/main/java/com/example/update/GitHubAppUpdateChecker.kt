@@ -9,10 +9,39 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
- * Verified metadata for a newer release published on GitHub.
+ * Verified downloadable asset attached to a GitHub Release (e.g. APK or source ZIP).
+ */
+@Immutable
+data class ReleaseAsset(
+    val name: String,
+    val downloadUrl: String,
+    val sizeBytes: Long = 0L,
+    val digest: String? = null
+) {
+    val formattedSize: String
+        get() = when {
+            sizeBytes >= 1024L * 1024L -> String.format("%.1f MB", sizeBytes / (1024.0 * 1024.0))
+            sizeBytes >= 1024L -> String.format("%.0f KB", sizeBytes / 1024.0)
+            sizeBytes > 0L -> "$sizeBytes B"
+            else -> ""
+        }
+
+    /**
+     * Extracts a strictly valid 64-character hex SHA-256 digest when GitHub provides `sha256:<hex>`.
+     */
+    val expectedSha256Hex: String?
+        get() = GitHubAppUpdateChecker.extractValidSha256Hex(digest)
+
+    val hasValidSha256Digest: Boolean
+        get() = expectedSha256Hex != null
+}
+
+/**
+ * Verified metadata for a newer stable release published on GitHub.
  */
 @Immutable
 data class AppUpdateInfo(
@@ -21,7 +50,11 @@ data class AppUpdateInfo(
     val releaseNotes: String,
     val releasePageUrl: String,
     val apkAssetName: String? = null,
-    val publishedAtIso: String? = null
+    val publishedAtIso: String? = null,
+    val version: String = versionTag.removePrefix("v").removePrefix("V"),
+    val assets: List<ReleaseAsset> = emptyList(),
+    val apkAsset: ReleaseAsset? = null,
+    val sourceZipAsset: ReleaseAsset? = null
 )
 
 /**
@@ -30,7 +63,10 @@ data class AppUpdateInfo(
 sealed interface AppUpdateState {
     data object Idle : AppUpdateState
     data object Checking : AppUpdateState
-    data class UpToDate(val currentVersion: String) : AppUpdateState
+    data class UpToDate(
+        val currentVersion: String,
+        val latestInfo: AppUpdateInfo? = null
+    ) : AppUpdateState
     data class UpdateAvailable(
         val currentVersion: String,
         val info: AppUpdateInfo,
@@ -50,13 +86,20 @@ sealed interface AppUpdateState {
  */
 sealed interface AppUpdateCheckResult {
     data class UpdateAvailable(val info: AppUpdateInfo) : AppUpdateCheckResult
-    data object UpToDate : AppUpdateCheckResult
+    data class UpToDate(val latestInfo: AppUpdateInfo? = null) : AppUpdateCheckResult
     data object NoReleasesPublished : AppUpdateCheckResult
     data class Failure(val reason: String) : AppUpdateCheckResult
 }
 
+sealed interface ReleaseHistoryResult {
+    data class Success(val releases: List<AppUpdateInfo>) : ReleaseHistoryResult
+    data class Failure(val reason: String) : ReleaseHistoryResult
+}
+
 interface AppUpdateChecker {
     suspend fun checkForUpdate(currentVersion: String): AppUpdateCheckResult
+    suspend fun fetchReleaseHistory(limit: Int = 10): ReleaseHistoryResult =
+        ReleaseHistoryResult.Success(emptyList())
 }
 
 /**
@@ -83,7 +126,7 @@ class GitHubAppUpdateChecker(
                         if (isRemoteVersionNewer(parsed.versionTag, currentVersion)) {
                             AppUpdateCheckResult.UpdateAvailable(parsed)
                         } else {
-                            AppUpdateCheckResult.UpToDate
+                            AppUpdateCheckResult.UpToDate(parsed)
                         }
                     }
 
@@ -114,6 +157,27 @@ class GitHubAppUpdateChecker(
             }
         }
 
+    override suspend fun fetchReleaseHistory(limit: Int): ReleaseHistoryResult =
+        withContext(Dispatchers.IO) {
+            try {
+                val safeLimit = limit.coerceIn(1, 20)
+                when (val fetch = fetchJson("$RELEASES_LIST_API_URL?per_page=$safeLimit")) {
+                    is HttpFetchResult.Success ->
+                        ReleaseHistoryResult.Success(parseReleaseListJson(fetch.body))
+                    is HttpFetchResult.NotFound ->
+                        ReleaseHistoryResult.Success(emptyList())
+                    is HttpFetchResult.HttpError ->
+                        ReleaseHistoryResult.Failure("Could not load release history (HTTP ${fetch.code}).")
+                    is HttpFetchResult.NetworkError ->
+                        ReleaseHistoryResult.Failure("Unable to reach GitHub right now. Check your internet connection.")
+                }
+            } catch (e: Exception) {
+                ReleaseHistoryResult.Failure(
+                    e.message?.takeIf { it.isNotBlank() } ?: "Unexpected error loading release history."
+                )
+            }
+        }
+
     private fun checkFallbackTags(currentVersion: String): AppUpdateCheckResult {
         return when (val tagsFetch = fetchJson(TAGS_API_URL)) {
             is HttpFetchResult.Success -> {
@@ -122,7 +186,7 @@ class GitHubAppUpdateChecker(
                 if (isRemoteVersionNewer(latestTag.versionTag, currentVersion)) {
                     AppUpdateCheckResult.UpdateAvailable(latestTag)
                 } else {
-                    AppUpdateCheckResult.UpToDate
+                    AppUpdateCheckResult.UpToDate(latestTag)
                 }
             }
 
@@ -183,6 +247,8 @@ class GitHubAppUpdateChecker(
 
         private const val LATEST_RELEASE_API_URL =
             "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
+        private const val RELEASES_LIST_API_URL =
+            "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases"
         private const val TAGS_API_URL =
             "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/tags?per_page=10"
 
@@ -198,15 +264,17 @@ class GitHubAppUpdateChecker(
 
         /**
          * Parses a GitHub `/releases/latest` JSON payload into [AppUpdateInfo].
+         * Rejects drafts and prereleases so only stable published releases are surfaced.
          */
         fun parseLatestReleaseJson(jsonText: String): AppUpdateInfo? {
             if (jsonText.isBlank()) return null
             val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
-            if (obj.optBoolean("draft", false)) return null
+            if (obj.optBoolean("draft", false) || obj.optBoolean("prerelease", false)) return null
 
             val tagName = obj.optString("tag_name", "").trim()
             if (tagName.isEmpty()) return null
 
+            val normalizedVersion = tagName.removePrefix("v").removePrefix("V")
             val title = obj.optString("name", "").trim().ifEmpty { "Version $tagName" }
             val rawBody = obj.optString("body", "").trim()
             val notes = if (rawBody.length > MAX_NOTES_LENGTH) {
@@ -219,29 +287,68 @@ class GitHubAppUpdateChecker(
                 candidate = obj.optString("html_url", ""),
                 fallback = REPO_RELEASES_URL
             )
-            val publishedAt = obj.optString("published_at", "").trim().ifEmpty { null }
+            val publishedAt = obj.optString("published_at", "").trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
 
-            var apkName: String? = null
-            val assets = obj.optJSONArray("assets")
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(i) ?: continue
+            val parsedAssets = mutableListOf<ReleaseAsset>()
+            val assetsArray = obj.optJSONArray("assets")
+            if (assetsArray != null) {
+                for (i in 0 until assetsArray.length()) {
+                    val asset = assetsArray.optJSONObject(i) ?: continue
                     val name = asset.optString("name", "").trim()
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkName = name
-                        break
+                    if (name.isEmpty()) continue
+                    val downloadUrl = sanitizeGitHubRepoUrl(
+                        candidate = asset.optString("browser_download_url", ""),
+                        fallback = htmlUrl
+                    )
+                    val sizeBytes = asset.optLong("size", 0L).coerceAtLeast(0L)
+                    val digest = if (asset.isNull("digest")) {
+                        null
+                    } else {
+                        asset.optString("digest", "").trim()
+                            .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
                     }
+                    parsedAssets.add(
+                        ReleaseAsset(
+                            name = name,
+                            downloadUrl = downloadUrl,
+                            sizeBytes = sizeBytes,
+                            digest = digest
+                        )
+                    )
                 }
             }
+
+            val apkAsset = parsedAssets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+            val sourceZipAsset = parsedAssets.firstOrNull { it.name.endsWith(".zip", ignoreCase = true) }
 
             return AppUpdateInfo(
                 versionTag = tagName,
                 releaseTitle = title,
                 releaseNotes = notes,
                 releasePageUrl = htmlUrl,
-                apkAssetName = apkName,
-                publishedAtIso = publishedAt
+                apkAssetName = apkAsset?.name,
+                publishedAtIso = publishedAt,
+                version = normalizedVersion,
+                assets = parsedAssets,
+                apkAsset = apkAsset,
+                sourceZipAsset = sourceZipAsset
             )
+        }
+
+        /**
+         * Parses a GitHub `/releases` JSON array into a list of stable, non-draft [AppUpdateInfo] items.
+         */
+        fun parseReleaseListJson(jsonText: String): List<AppUpdateInfo> {
+            if (jsonText.isBlank()) return emptyList()
+            val arr = runCatching { JSONArray(jsonText) }.getOrNull() ?: return emptyList()
+            val results = mutableListOf<AppUpdateInfo>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val parsed = parseLatestReleaseJson(obj.toString()) ?: continue
+                results.add(parsed)
+            }
+            return results
         }
 
         /**
@@ -350,6 +457,40 @@ class GitHubAppUpdateChecker(
             val trimmed = raw.trim()
             val dashIdx = trimmed.indexOf('-')
             return dashIdx in 1 until trimmed.lastIndex
+        }
+
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+        /**
+         * Parses a GitHub Release asset digest (`sha256:<64-hex>`) and returns the normalized
+         * lowercase 64-char SHA-256 hex string, or `null` if missing or malformed.
+         */
+        fun extractValidSha256Hex(digest: String?): String? {
+            val raw = digest?.trim() ?: return null
+            if (!raw.startsWith("sha256:", ignoreCase = true)) return null
+            val hex = raw.substringAfter(':').trim()
+            return if (SHA256_HEX_REGEX.matches(hex)) hex.lowercase() else null
+        }
+
+        /**
+         * Computes the lowercase hex SHA-256 digest of [bytes].
+         */
+        fun computeSha256Hex(bytes: ByteArray): String {
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes)
+            return hash.joinToString(separator = "") { b -> "%02x".format(b) }
+        }
+
+        /**
+         * Verifies that [bytes] match the expected GitHub `sha256:<64-hex>` digest using
+         * constant-time equality comparison.
+         */
+        fun verifyBytesMatchSha256(bytes: ByteArray, expectedDigest: String?): Boolean {
+            val expectedHex = extractValidSha256Hex(expectedDigest) ?: return false
+            val actualHex = computeSha256Hex(bytes)
+            return MessageDigest.isEqual(
+                actualHex.toByteArray(Charsets.US_ASCII),
+                expectedHex.toByteArray(Charsets.US_ASCII)
+            )
         }
     }
 }
