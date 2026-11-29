@@ -70,10 +70,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.avatar.AvatarAnimationController
+import com.example.avatar.GlbAvatarRig
 import com.example.avatar.LipSyncFrame
 import com.example.avatar.TalkingMode
 import com.example.avatar.TouchReactionType
@@ -123,6 +125,7 @@ import com.example.ui.theme.WarmGlassSurface
 import com.example.ui.theme.WarmTaupe
 import com.example.viewmodel.AmmaUiState
 import com.example.viewmodel.AmmaViewModel
+import com.example.viewmodel.AvatarViewModel
 
 /**
  * Primary Amma AI screen hosting the full-screen photorealistic talking mother avatar,
@@ -132,12 +135,21 @@ import com.example.viewmodel.AmmaViewModel
 @Composable
 fun AmmaConversationRoute(
     viewModel: AmmaViewModel,
+    avatarViewModel: AvatarViewModel? = null,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val animState by viewModel.avatarAnimState.collectAsStateWithLifecycle()
     val lipSyncFrame by viewModel.lipSyncFrame.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    LaunchedEffect(uiState.glbModelSource, avatarViewModel) {
+        avatarViewModel?.syncModelSource(uiState.glbModelSource)
+    }
+
+    LaunchedEffect(uiState.settings.animationExpressiveness, avatarViewModel) {
+        avatarViewModel?.updateExpressiveness(uiState.settings.animationExpressiveness)
+    }
 
     var showMicRationaleDialog by remember { mutableStateOf(false) }
 
@@ -206,8 +218,16 @@ fun AmmaConversationRoute(
         uiState = uiState,
         animState = animState,
         lipSyncFrame = lipSyncFrame,
-        avatar3DAnimationController = viewModel.avatar3DAnimationController,
-        on3DLipSyncFrame = viewModel::on3DLipSyncFrame,
+        avatar3DAnimationController = avatarViewModel?.animationController ?: viewModel.avatar3DAnimationController,
+        on3DLipSyncFrame = { frame ->
+            viewModel.on3DLipSyncFrame(frame)
+            avatarViewModel?.onRenderFrameSynced(frame)
+        },
+        on3DRigLoaded = { rig -> avatarViewModel?.onModelRigLoaded(rig) },
+        on3DLoadFailure = { err -> avatarViewModel?.onModelLoadFailed(err) },
+        on3DLifecyclePausedChanged = { paused ->
+            if (paused) avatarViewModel?.onLifecyclePaused() else avatarViewModel?.onLifecycleResumed()
+        },
         onToggleLipSyncDebug = { viewModel.toggleLipSyncDebug() },
         onAvatarTap = viewModel::onAvatarTap,
         onTriggerReaction = { type -> viewModel.triggerReaction(type) },
@@ -232,6 +252,8 @@ fun AmmaConversationRoute(
         onCloseSettings = { viewModel.toggleSettings(false) },
         onSelectLanguage = viewModel::updateLanguage,
         onSelectVoice = viewModel::updateVoice,
+        onSelectVoiceEngine = viewModel::updateVoiceEngine,
+        onSwitchToFreeLocalVoice = viewModel::switchToFreeLocalVoiceAndRetry,
         onUpdatePetName = viewModel::updatePetName,
         onSelectAvatarEngine = viewModel::updateAvatarEngine,
         onSelectVertexAvatarSource = viewModel::updateVertexAvatarSource,
@@ -291,6 +313,9 @@ fun AmmaConversationContent(
     lipSyncFrame: LipSyncFrame = LipSyncFrame(),
     avatar3DAnimationController: AvatarAnimationController = remember { AvatarAnimationController() },
     on3DLipSyncFrame: (LipSyncFrame) -> Unit = {},
+    on3DRigLoaded: (GlbAvatarRig) -> Unit = {},
+    on3DLoadFailure: (String) -> Unit = {},
+    on3DLifecyclePausedChanged: (Boolean) -> Unit = {},
     onToggleLipSyncDebug: () -> Unit = {},
     onAvatarTap: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onTriggerReaction: (TouchReactionType) -> Unit = {},
@@ -315,6 +340,8 @@ fun AmmaConversationContent(
     onCloseSettings: () -> Unit,
     onSelectLanguage: (com.example.data.AmmaLanguage) -> Unit,
     onSelectVoice: (com.example.data.AmmaVoice) -> Unit,
+    onSelectVoiceEngine: (com.example.data.AmmaVoiceEngine) -> Unit = {},
+    onSwitchToFreeLocalVoice: () -> Unit = {},
     onUpdatePetName: (String) -> Unit,
     onSelectAvatarEngine: (AmmaAvatarEngine) -> Unit = {},
     onSelectVertexAvatarSource: (VertexAvatarSource) -> Unit = {},
@@ -374,6 +401,9 @@ fun AmmaConversationContent(
                 connectionState = uiState.connectionState,
                 isUserSpeaking = uiState.isUserSpeaking,
                 onLipSyncFrameUpdated = on3DLipSyncFrame,
+                onRigLoaded = on3DRigLoaded,
+                onLoadFailure = on3DLoadFailure,
+                onLifecyclePausedChanged = on3DLifecyclePausedChanged,
                 onImportGlbClick = onImportGlb,
                 onSwitchToPhotoMesh = { onSelectAvatarEngine(AmmaAvatarEngine.FIREBASE_MESH) }
             )
@@ -470,6 +500,7 @@ fun AmmaConversationContent(
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .zIndex(if (!uiState.errorMessage.isNullOrBlank() && !uiState.isSettingsOpen) 3f else 0f)
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
                     .widthIn(max = 600.dp)
@@ -582,7 +613,7 @@ fun AmmaConversationContent(
                     }
                 }
 
-                // Transparent Error Banner (surfaces real connection / App Check / mic errors)
+                // Transparent Error Banner (surfaces real connection / quota / App Check / mic errors)
                 AnimatedVisibility(
                     visible = !uiState.errorMessage.isNullOrBlank(),
                     enter = fadeIn(),
@@ -590,6 +621,8 @@ fun AmmaConversationContent(
                 ) {
                     ErrorBanner(
                         message = uiState.errorMessage.orEmpty(),
+                        showLocalVoiceFallback = uiState.isQuotaFallbackSuggested,
+                        onSwitchToFreeLocalVoice = onSwitchToFreeLocalVoice,
                         onRetry = onStartConversation,
                         onDismiss = onDismissError
                     )
@@ -657,6 +690,7 @@ fun AmmaConversationContent(
                 onApplyThemeAndFontColor = onApplyThemeAndFontColor,
                 onSelectLanguage = onSelectLanguage,
                 onSelectVoice = onSelectVoice,
+                onSelectVoiceEngine = onSelectVoiceEngine,
                 onUpdatePetName = onUpdatePetName,
                 onSelectAvatarEngine = onSelectAvatarEngine,
                 onSelectVertexAvatarSource = onSelectVertexAvatarSource,
@@ -938,6 +972,8 @@ private fun TopActionCircleButton(
 @Composable
 private fun ErrorBanner(
     message: String,
+    showLocalVoiceFallback: Boolean = false,
+    onSwitchToFreeLocalVoice: () -> Unit = {},
     onRetry: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -949,36 +985,65 @@ private fun ErrorBanner(
         color = Color(0xE63B1414),
         border = BorderStroke(1.dp, EndCallCrimson.copy(alpha = 0.7f))
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.ErrorOutline,
-                contentDescription = null,
-                tint = Color(0xFFFFB4AB),
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = JasmineCream,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(
-                onClick = onRetry,
-                modifier = Modifier.testTag("error_retry_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(stringResource(R.string.action_retry), color = SoftAmberGlow)
+                Icon(
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = null,
+                    tint = Color(0xFFFFB4AB),
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = JasmineCream,
+                    modifier = Modifier.weight(1f)
+                )
             }
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("error_dismiss_button")
+            if (showLocalVoiceFallback) {
+                Button(
+                    onClick = onSwitchToFreeLocalVoice,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("use_free_local_voice_button"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MarigoldGold,
+                        contentColor = DeepSandalwood
+                    )
+                ) {
+                    Text(
+                        text = stringResource(R.string.free_mode_switch_local_voice),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(stringResource(R.string.action_dismiss_error), color = WarmTaupe)
+                TextButton(
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("error_retry_button")
+                ) {
+                    Text(stringResource(R.string.action_retry), color = SoftAmberGlow)
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("error_dismiss_button")
+                ) {
+                    Text(stringResource(R.string.action_dismiss_error), color = WarmTaupe)
+                }
             }
         }
     }

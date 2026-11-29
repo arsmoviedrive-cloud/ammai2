@@ -68,11 +68,13 @@ import com.example.data.AmmaAvatarEngine
 import com.example.data.AmmaLanguage
 import com.example.data.AmmaSettings
 import com.example.data.AmmaVoice
+import com.example.data.AmmaVoiceEngine
 import com.example.data.AppFontColorPreset
 import com.example.data.AppFontSize
 import com.example.data.AppThemePreset
 import com.example.data.AppUiLanguage
 import com.example.data.VertexAvatarSource
+import com.example.live.FreeTierModelRegistry
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.LocalAmmaColors
 import com.example.ui.theme.LocalAmmaTamilTypography
@@ -99,6 +101,7 @@ fun SettingsSheet(
     onApplyThemeAndFontColor: (AppThemePreset, AppFontColorPreset, Int) -> Unit = { _, _, _ -> },
     onSelectLanguage: (AmmaLanguage) -> Unit,
     onSelectVoice: (AmmaVoice) -> Unit,
+    onSelectVoiceEngine: (AmmaVoiceEngine) -> Unit = {},
     onUpdatePetName: (String) -> Unit,
     onSelectAvatarEngine: (AmmaAvatarEngine) -> Unit = {},
     onSelectVertexAvatarSource: (VertexAvatarSource) -> Unit = {},
@@ -259,7 +262,33 @@ fun SettingsSheet(
 
                 HorizontalDivider(color = colors.border)
 
-                // 2. Voice Selection
+                // 2. Voice Engine (₹0 Free Tier vs Free Local Piper / Android Tamil TTS)
+                SectionHeader(
+                    icon = Icons.Default.GraphicEq,
+                    title = stringResource(R.string.free_mode_voice_engine_title)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AmmaVoiceEngine.entries.forEach { vEngine ->
+                        SelectionOptionCard(
+                            title = vEngine.displayName,
+                            badge = vEngine.badge,
+                            subtitle = vEngine.subtitle,
+                            selected = settings.voiceEngine == vEngine,
+                            testTag = "voice_engine_option_${vEngine.id}",
+                            onClick = { onSelectVoiceEngine(vEngine) }
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.free_mode_piper_tip),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedText,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+
+                HorizontalDivider(color = colors.border)
+
+                // 2b. Gemini Live Voice Selection
                 SectionHeader(
                     icon = Icons.Default.GraphicEq,
                     title = strings.voiceSection
@@ -394,7 +423,7 @@ fun SettingsSheet(
                             val glbStatus = when (glbModelSource) {
                                 is GlbModelSource.BundledAsset -> "Loaded from assets/${glbModelSource.assetPath}"
                                 is GlbModelSource.LocalFile -> "Loaded imported amma.glb from device storage"
-                                is GlbModelSource.Missing -> "Place amma.glb in app/src/main/assets/amma.glb or import below."
+                                is GlbModelSource.Missing -> "Place your rigged amma.glb in app/src/main/assets/avatars/amma.glb or import below."
                             }
                             Text(
                                 text = glbStatus,
@@ -724,7 +753,63 @@ fun SettingsSheet(
 
                 HorizontalDivider(color = colors.border)
 
-                // 5. Transparent Architecture & Companion Notice
+                // 5. ₹0 Free Development Mode & Honest Limitations Disclosure
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("free_tier_disclosure_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.cardSurface,
+                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = null,
+                                tint = colors.accentGlow,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.free_mode_section_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.accentGlow
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.accent.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = stringResource(R.string.free_mode_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.accentGlow,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        FreeTierModelRegistry.FREE_TIER_LIMITATIONS.forEach { disclosure ->
+                            Text(
+                                text = "• $disclosure",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondaryText
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.free_mode_3d_workflow_tip),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedText
+                        )
+                    }
+                }
+
+                // 6. Transparent Architecture & Companion Notice
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = colors.cardSurface,

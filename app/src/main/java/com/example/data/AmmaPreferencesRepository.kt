@@ -43,6 +43,7 @@ interface SettingsStore {
         customFontColorArgb: Int
     ) {}
     suspend fun updateLastUpdateCheckedEpochMs(epochMs: Long) {}
+    suspend fun updateVoiceEngine(engine: AmmaVoiceEngine) {}
 }
 
 class AmmaPreferencesRepository(
@@ -52,6 +53,7 @@ class AmmaPreferencesRepository(
     private object Keys {
         val LANGUAGE = stringPreferencesKey("language_id")
         val VOICE = stringPreferencesKey("voice_name")
+        val VOICE_ENGINE = stringPreferencesKey("voice_engine_id")
         val PET_NAME = stringPreferencesKey("pet_name")
         val PORTRAIT_PATH = stringPreferencesKey("custom_portrait_path")
         val CUSTOM_GLB_PATH = stringPreferencesKey("custom_glb_path")
@@ -103,6 +105,7 @@ class AmmaPreferencesRepository(
         AmmaSettings(
             language = AmmaLanguage.fromId(prefs[Keys.LANGUAGE]),
             voice = AmmaVoice.fromName(prefs[Keys.VOICE]),
+            voiceEngine = AmmaVoiceEngine.fromId(prefs[Keys.VOICE_ENGINE]),
             petName = prefs[Keys.PET_NAME]?.takeIf { it.isNotBlank() } ?: "கண்ணா",
             customPortraitPath = prefs[Keys.PORTRAIT_PATH]?.takeIf { it.isNotBlank() },
             customGlbPath = prefs[Keys.CUSTOM_GLB_PATH]?.takeIf { it.isNotBlank() },
@@ -223,6 +226,10 @@ class AmmaPreferencesRepository(
 
     override suspend fun updateLastUpdateCheckedEpochMs(epochMs: Long) {
         context.ammaDataStore.edit { it[Keys.LAST_UPDATE_CHECKED_MS] = epochMs.coerceAtLeast(0L) }
+    }
+
+    override suspend fun updateVoiceEngine(engine: AmmaVoiceEngine) {
+        context.ammaDataStore.edit { it[Keys.VOICE_ENGINE] = engine.id }
     }
 
     private fun writeLandmarks(

@@ -5,6 +5,7 @@ import android.util.Log
 import com.example.data.AmmaAvatarEngine
 import com.example.data.AmmaLanguage
 import com.example.data.AmmaVoice
+import com.example.data.AmmaVoiceEngine
 import com.example.data.VertexAvatarSource
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
@@ -39,6 +40,7 @@ private const val TAG = "GeminiLiveManager"
  */
 data class LiveConnectOptions(
     val avatarEngine: AmmaAvatarEngine = AmmaAvatarEngine.FIREBASE_MESH,
+    val voiceEngine: AmmaVoiceEngine = AmmaVoiceEngine.GEMINI_LIVE_FREE,
     val vertexAvatarSource: VertexAvatarSource = VertexAvatarSource.CUSTOM_MOTHER_PHOTO,
     val prebuiltAvatarName: String = "Ben",
     val motherPortraitBitmap: Bitmap? = null
@@ -80,18 +82,24 @@ interface LiveConversationGateway {
 
 /**
  * Routes live sessions seamlessly between:
- *  1. Firebase AI Logic (`gemini-3.1-flash-live-preview`) + On-Device 60 FPS Mesh Animator
- *  2. Vertex AI Live Video Avatar (`gemini-3.8-live` over `LlmBidiService/BidiGenerateContent`)
+ *  1. Firebase AI Logic (`gemini-3.1-flash-live-preview` free tier) + Local 2.5D/3D Filament Avatar
+ *  2. ₹0 Free Local Tamil Voice (`FreeTierLocalVoiceGateway`: `gemini-3.8-flash` free tier + Piper / Android TTS)
+ *  3. Optional external Vertex AI Video gateway (only if explicitly configured & selected)
  */
 class CompositeLiveConversationGateway(
     private val firebaseGateway: LiveConversationGateway = FirebaseGeminiLiveGateway(),
+    private val localVoiceGateway: LiveConversationGateway = FreeTierLocalVoiceGateway(context = null),
     private val vertexGateway: LiveConversationGateway = VertexLiveVideoGateway()
 ) : LiveConversationGateway {
 
     @Volatile
     private var activeGateway: LiveConversationGateway = firebaseGateway
 
-    override val events: Flow<LiveSessionEvent> = merge(firebaseGateway.events, vertexGateway.events)
+    override val events: Flow<LiveSessionEvent> = merge(
+        firebaseGateway.events,
+        localVoiceGateway.events,
+        vertexGateway.events
+    )
 
     override suspend fun connect(
         language: AmmaLanguage,
@@ -100,10 +108,10 @@ class CompositeLiveConversationGateway(
         requestOptions: LiveConnectOptions
     ) {
         disconnect()
-        val chosen = when (requestOptions.avatarEngine) {
-            AmmaAvatarEngine.AVATAR_3D_GLB,
-            AmmaAvatarEngine.FIREBASE_MESH -> firebaseGateway
-            AmmaAvatarEngine.VERTEX_LIVE_VIDEO -> vertexGateway
+        val chosen = when {
+            requestOptions.voiceEngine == AmmaVoiceEngine.LOCAL_TAMIL_PIPER_TTS -> localVoiceGateway
+            requestOptions.avatarEngine == AmmaAvatarEngine.VERTEX_LIVE_VIDEO -> vertexGateway
+            else -> firebaseGateway
         }
         activeGateway = chosen
         chosen.connect(language, voice, petName, requestOptions)
@@ -123,6 +131,7 @@ class CompositeLiveConversationGateway(
 
     override suspend fun disconnect() {
         firebaseGateway.disconnect()
+        localVoiceGateway.disconnect()
         vertexGateway.disconnect()
     }
 }
@@ -232,11 +241,8 @@ class FirebaseGeminiLiveGateway : LiveConversationGateway {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Gemini Live receive stream error", e)
-                _events.tryEmit(
-                    LiveSessionEvent.Error(
-                        e.localizedMessage ?: "Connection to Amma was interrupted."
-                    )
-                )
+                val classified = FreeTierQuotaHandler.classify(e)
+                _events.tryEmit(LiveSessionEvent.Error(classified.userMessage))
             }
         }
     }

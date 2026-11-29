@@ -35,6 +35,7 @@ class AvatarRendererRobolectricTest {
                 AvatarRenderer(
                     modelSource = GlbModelSource.Missing(
                         searchedLocations = listOf(
+                            "app/src/main/assets/avatars/amma.glb",
                             "app/src/main/assets/amma.glb",
                             "app/src/main/assets/models/amma.glb"
                         )
@@ -57,6 +58,12 @@ class AvatarRendererRobolectricTest {
         composeTestRule.onNodeWithTag("avatar_3d_missing_placeholder").assertIsDisplayed()
         composeTestRule.onNodeWithText("amma.glb not found").assertIsDisplayed()
         composeTestRule.onNodeWithText("3D Mother Avatar Ready").assertIsDisplayed()
+        composeTestRule.onNodeWithText(
+            "1. Drop-in asset: copy your rigged mother GLB to app/src/main/assets/avatars/amma.glb",
+            substring = true
+        )
+            .performScrollTo()
+            .assertIsDisplayed()
 
         composeTestRule.onNodeWithTag("import_glb_button").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("switch_to_photo_mesh_button").performScrollTo().performClick()

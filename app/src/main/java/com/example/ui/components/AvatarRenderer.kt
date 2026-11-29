@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +58,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.avatar.AvatarAnimationController
 import com.example.avatar.GlbAssetLocator
@@ -101,13 +105,14 @@ private const val TAG = "AvatarRenderer"
 /**
  * Full-screen 3D mother avatar renderer backed by **SceneView + Google Filament**.
  *
- * - Loads `amma.glb` from Android assets (`app/src/main/assets/amma.glb`) or a user-imported
- *   GLB file without ever faking 3D with a static photograph.
+ * - Loads `amma.glb` from Android assets (`app/src/main/assets/avatars/amma.glb`, with legacy
+ *   fallbacks) or a user-imported GLB file without ever fabricating a fake face.
  * - Configures portrait camera framing and realistic 3-point warm studio lighting + IBL.
  * - Synchronizes per-frame [AvatarAnimationController] poses (breathing, natural blinking,
- *   gentle head motion, smiling, audio-amplitude jaw opening, neutral mouth on silence, and
- *   viseme blendshapes) directly to Filament renderables and skeletal joints.
- * - Gracefully renders [MissingGlbAvatarPlaceholder] with clear import instructions when
+ *   gentle head motion, smiling, eyebrows, audio-amplitude jaw opening, neutral mouth on silence,
+ *   and viseme blendshapes) directly to Filament renderables and skeletal joints.
+ * - Handles Android lifecycle pause/resume and cleans up Filament model nodes on dispose.
+ * - Gracefully renders [MissingGlbAvatarPlaceholder] with clear replacement instructions when
  *   `amma.glb` is missing or cannot be loaded.
  */
 @Composable
@@ -124,6 +129,9 @@ fun AvatarRenderer(
     onSwitchToPhotoMesh: () -> Unit,
     isUserSpeaking: Boolean = isUserListening && userMicLevel > 0.08f,
     onLipSyncFrameUpdated: (LipSyncFrame) -> Unit = {},
+    onRigLoaded: (GlbAvatarRig) -> Unit = {},
+    onLoadFailure: (String) -> Unit = {},
+    onLifecyclePausedChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val avatarDescription = stringResource(R.string.avatar_3d_content_description)
@@ -165,6 +173,9 @@ fun AvatarRenderer(
                     expressiveness = expressiveness,
                     connectionState = connectionState,
                     onLipSyncFrameUpdated = onLipSyncFrameUpdated,
+                    onRigLoaded = onRigLoaded,
+                    onLoadFailure = onLoadFailure,
+                    onLifecyclePausedChanged = onLifecyclePausedChanged,
                     onImportGlbClick = onImportGlbClick,
                     onSwitchToPhotoMesh = onSwitchToPhotoMesh
                 )
@@ -185,6 +196,9 @@ private fun Filament3DAvatarViewport(
     expressiveness: Float,
     connectionState: CallConnectionState,
     onLipSyncFrameUpdated: (LipSyncFrame) -> Unit,
+    onRigLoaded: (GlbAvatarRig) -> Unit,
+    onLoadFailure: (String) -> Unit,
+    onLifecyclePausedChanged: (Boolean) -> Unit,
     onImportGlbClick: () -> Unit,
     onSwitchToPhotoMesh: () -> Unit
 ) {
@@ -200,7 +214,9 @@ private fun Filament3DAvatarViewport(
             GlbAssetLocator.readDirectByteBuffer(context, modelSource)
         }
         if (loaded == null) {
-            loadError = "Unable to read a valid glTF 2.0 binary (.glb) header from $modelSource."
+            val reason = "Unable to read a valid glTF 2.0 binary (.glb) header from $modelSource."
+            loadError = reason
+            onLoadFailure(reason)
         } else {
             glbBuffer = loaded
         }
@@ -251,7 +267,12 @@ private fun Filament3DAvatarViewport(
         expressiveness = expressiveness,
         connectionState = connectionState,
         onLipSyncFrameUpdated = onLipSyncFrameUpdated,
-        onLoadFailure = { reason -> loadError = reason }
+        onRigLoaded = onRigLoaded,
+        onLifecyclePausedChanged = onLifecyclePausedChanged,
+        onLoadFailure = { reason ->
+            loadError = reason
+            onLoadFailure(reason)
+        }
     )
 }
 
@@ -268,6 +289,8 @@ private fun FilamentSceneSurface(
     expressiveness: Float,
     connectionState: CallConnectionState,
     onLipSyncFrameUpdated: (LipSyncFrame) -> Unit,
+    onRigLoaded: (GlbAvatarRig) -> Unit,
+    onLifecyclePausedChanged: (Boolean) -> Unit,
     onLoadFailure: (String) -> Unit
 ) {
     val latestAmplitude by rememberUpdatedState(audioAmplitude)
@@ -333,6 +356,39 @@ private fun FilamentSceneSurface(
     var basePosition by remember(sourceKey) { mutableStateOf(Position(0f, 0f, 0f)) }
     var baseRotation by remember(sourceKey) { mutableStateOf(Rotation(0f, 0f, 0f)) }
     var lastFrameNanos by remember(sourceKey) { mutableStateOf(0L) }
+    var isLifecyclePaused by remember { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnLifecyclePausedChanged by rememberUpdatedState(onLifecyclePausedChanged)
+    val latestOnRigLoaded by rememberUpdatedState(onRigLoaded)
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    isLifecyclePaused = true
+                    lastFrameNanos = 0L
+                    latestOnLifecyclePausedChanged(true)
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    lastFrameNanos = 0L
+                    isLifecyclePaused = false
+                    latestOnLifecyclePausedChanged(false)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            activeModelNode?.let { old ->
+                childNodes.remove(old)
+                runCatching { old.destroy() }
+            }
+            activeModelNode = null
+            activeRig = null
+        }
+    }
 
     LaunchedEffect(sourceKey, glbBuffer) {
         val loadedResult = runCatching {
@@ -368,11 +424,13 @@ private fun FilamentSceneSurface(
             val camZ = if (isFullBody) 1.18f else 1.32f
             cameraNode.position = Position(x = 0f, y = targetY + 0.05f, z = camZ)
             cameraNode.lookAt(Position(x = 0f, y = targetY, z = 0f))
+            latestOnRigLoaded(rig)
 
             Log.d(
                 TAG,
                 "Loaded 3D amma.glb: blendshapeEntities=${rig.morphBindings.size}, " +
-                    "hasVisemes=${rig.hasVisemeBlendshapes}, headBone=${rig.headEntity != null}, jawBone=${rig.jawEntity != null}"
+                    "hasVisemes=${rig.hasVisemeBlendshapes}, hasEyebrows=${rig.hasEyebrowBlendshapes}, " +
+                    "headBone=${rig.headEntity != null}, jawBone=${rig.jawEntity != null}"
             )
         }.onFailure { err ->
             Log.e(TAG, "Failed to load 3D GLB model into Filament", err)
@@ -395,6 +453,7 @@ private fun FilamentSceneSurface(
             cameraNode = cameraNode,
             childNodes = childNodes,
             onFrame = { frameTimeNanos ->
+                if (isLifecyclePaused) return@Scene
                 val node = activeModelNode ?: return@Scene
                 val rig = activeRig ?: return@Scene
                 val dt = if (lastFrameNanos == 0L) {

@@ -23,6 +23,10 @@ enum class AvatarBlendshapeChannel {
     CHEEK_SQUINT_LEFT,
     CHEEK_SQUINT_RIGHT,
     BROW_INNER_UP,
+    BROW_OUTER_UP_LEFT,
+    BROW_OUTER_UP_RIGHT,
+    BROW_DOWN_LEFT,
+    BROW_DOWN_RIGHT,
     JAW_OPEN,
     MOUTH_FUNNEL,
     MOUTH_PUCKER,
@@ -55,6 +59,9 @@ data class Avatar3DPose(
     val smileWeight: Float = 0.24f,
     val cheekSquintWeight: Float = 0.14f,
     val browLiftWeight: Float = 0f,
+    val browOuterUpLeft: Float = 0f,
+    val browOuterUpRight: Float = 0f,
+    val browDownWeight: Float = 0f,
     val jawOpenWeight: Float = 0f,
     val jawBonePitchDeg: Float = 0f,
     val mouthFunnelWeight: Float = 0f,
@@ -72,6 +79,10 @@ data class Avatar3DPose(
         AvatarBlendshapeChannel.CHEEK_SQUINT_LEFT,
         AvatarBlendshapeChannel.CHEEK_SQUINT_RIGHT -> cheekSquintWeight
         AvatarBlendshapeChannel.BROW_INNER_UP -> browLiftWeight
+        AvatarBlendshapeChannel.BROW_OUTER_UP_LEFT -> browOuterUpLeft
+        AvatarBlendshapeChannel.BROW_OUTER_UP_RIGHT -> browOuterUpRight
+        AvatarBlendshapeChannel.BROW_DOWN_LEFT,
+        AvatarBlendshapeChannel.BROW_DOWN_RIGHT -> browDownWeight
         AvatarBlendshapeChannel.JAW_OPEN -> jawOpenWeight
         AvatarBlendshapeChannel.MOUTH_FUNNEL -> mouthFunnelWeight
         AvatarBlendshapeChannel.MOUTH_PUCKER -> mouthPuckerWeight
@@ -114,6 +125,28 @@ data class GlbAvatarRig(
                 ch == AvatarBlendshapeChannel.JAW_OPEN || ch == AvatarBlendshapeChannel.VISEME_AA
             }
         }
+    val hasBlinkBlendshapes: Boolean
+        get() = morphBindings.any { binding ->
+            binding.indexToChannel.values.any { ch ->
+                ch == AvatarBlendshapeChannel.BLINK_LEFT || ch == AvatarBlendshapeChannel.BLINK_RIGHT
+            }
+        }
+    val hasSmileBlendshapes: Boolean
+        get() = morphBindings.any { binding ->
+            binding.indexToChannel.values.any { ch ->
+                ch == AvatarBlendshapeChannel.SMILE_LEFT || ch == AvatarBlendshapeChannel.SMILE_RIGHT
+            }
+        }
+    val hasEyebrowBlendshapes: Boolean
+        get() = morphBindings.any { binding ->
+            binding.indexToChannel.values.any { ch ->
+                ch == AvatarBlendshapeChannel.BROW_INNER_UP ||
+                    ch == AvatarBlendshapeChannel.BROW_OUTER_UP_LEFT ||
+                    ch == AvatarBlendshapeChannel.BROW_OUTER_UP_RIGHT ||
+                    ch == AvatarBlendshapeChannel.BROW_DOWN_LEFT ||
+                    ch == AvatarBlendshapeChannel.BROW_DOWN_RIGHT
+            }
+        }
 }
 
 /**
@@ -138,9 +171,16 @@ class AvatarAnimationController(
     private var pendingDoubleBlink = false
 
     private var smoothBrow = 0f
+    private var smoothBrowDown = 0f
     private var smoothHeadPitch = 0f
     private var smoothHeadYaw = 0f
     private var smoothHeadRoll = 0f
+
+    @Volatile
+    private var smileControlOffset = 0f
+
+    @Volatile
+    private var eyebrowControlOffset = 0f
 
     // Reusable per-entity scratch arrays and 4x4 matrices to prevent per-frame GC allocations at 60 FPS
     private val visemeSnapshot = LinkedHashMap<AvatarBlendshapeChannel, Float>(10)
@@ -150,6 +190,17 @@ class AvatarAnimationController(
 
     var currentPose: Avatar3DPose = Avatar3DPose()
         private set
+
+    /**
+     * Adjusts manual smile and eyebrow expressiveness offsets (driven by [com.example.viewmodel.AvatarViewModel]).
+     */
+    fun setExpressionControls(
+        smileOffset: Float = smileControlOffset,
+        eyebrowOffset: Float = eyebrowControlOffset
+    ) {
+        smileControlOffset = smileOffset.coerceIn(-0.30f, 0.40f)
+        eyebrowControlOffset = eyebrowOffset.coerceIn(-0.30f, 0.40f)
+    }
 
     fun enqueueSpokenTranscript(deltaText: String) {
         lipSyncController.enqueueTamilTranscriptDelta(deltaText)
@@ -165,6 +216,7 @@ class AvatarAnimationController(
         blinkProgressSec = -1f
         pendingDoubleBlink = false
         smoothBrow = 0f
+        smoothBrowDown = 0f
         smoothHeadPitch = 0f
         smoothHeadYaw = 0f
         smoothHeadRoll = 0f
@@ -246,12 +298,20 @@ class AvatarAnimationController(
             else -> AvatarEmotion.WARM_IDLE
         }
 
+        val browBias = eyebrowControlOffset
         val targetBrow = when {
-            speechActive -> (0.12f + activeEnergy * 0.38f) * expr
-            isUserListening && userMicLevel > 0.16f -> (0.14f + userMicLevel * 0.24f) * expr
-            else -> 0.04f * (0.5f + 0.5f * sin(elapsedSec * 0.5f))
-        }.coerceIn(0f, 0.65f)
+            speechActive -> (0.12f + activeEnergy * 0.38f) * expr + browBias
+            isUserListening && userMicLevel > 0.16f -> (0.14f + userMicLevel * 0.24f) * expr + browBias
+            else -> 0.04f * (0.5f + 0.5f * sin(elapsedSec * 0.5f)) + browBias.coerceAtLeast(0f)
+        }.coerceIn(0f, 0.85f)
         smoothBrow += (targetBrow - smoothBrow) * (dt * 5.5f).coerceIn(0.05f, 0.30f)
+
+        val targetBrowDown = if (browBias < -0.02f) (-browBias * 1.15f).coerceIn(0f, 0.55f) else 0f
+        smoothBrowDown += (targetBrowDown - smoothBrowDown) * (dt * 5.5f).coerceIn(0.05f, 0.30f)
+
+        val adjustedSmile = (lipFrame.mouthSmile + smileControlOffset).coerceIn(0f, 1f)
+        val adjustedCheekSquint = (lipFrame.cheekSquint + smileControlOffset * 0.55f).coerceIn(0f, 0.85f)
+        val outerBrowUp = (smoothBrow * 0.78f).coerceIn(0f, 0.85f)
 
         // 5. Copy zero-allocation viseme blendshape weights from LipSyncController
         lipSyncController.copyVisemeWeightsTo(visemeSnapshot)
@@ -264,9 +324,12 @@ class AvatarAnimationController(
             headRollDeg = smoothHeadRoll,
             blinkLeft = blinkLeft,
             blinkRight = blinkRight,
-            smileWeight = lipFrame.mouthSmile,
-            cheekSquintWeight = lipFrame.cheekSquint,
+            smileWeight = adjustedSmile,
+            cheekSquintWeight = adjustedCheekSquint,
             browLiftWeight = smoothBrow.coerceIn(0f, 1f),
+            browOuterUpLeft = outerBrowUp,
+            browOuterUpRight = (outerBrowUp * 0.96f).coerceIn(0f, 0.85f),
+            browDownWeight = smoothBrowDown.coerceIn(0f, 1f),
             jawOpenWeight = lipFrame.jawOpen,
             jawBonePitchDeg = (lipFrame.jawOpen * 15.5f).coerceIn(0f, 16f),
             mouthFunnelWeight = lipFrame.mouthFunnel,
@@ -530,9 +593,17 @@ class AvatarAnimationController(
                 n == "cheeksquintright" || n == "cheek_squint_right" ->
                     AvatarBlendshapeChannel.CHEEK_SQUINT_RIGHT
 
-                // Expressive brows
-                n == "browinnerup" || n == "brow_inner_up" || n == "browouterupleft" ||
-                    n == "browouterupright" || n == "browsup" -> AvatarBlendshapeChannel.BROW_INNER_UP
+                // Expressive brows (ARKit / ReadyPlayerMe / Blender)
+                n == "browinnerup" || n == "brow_inner_up" || n == "browsup" ->
+                    AvatarBlendshapeChannel.BROW_INNER_UP
+                n == "browouterupleft" || n == "brow_outer_up_left" || n == "browup_l" ->
+                    AvatarBlendshapeChannel.BROW_OUTER_UP_LEFT
+                n == "browouterupright" || n == "brow_outer_up_right" || n == "browup_r" ->
+                    AvatarBlendshapeChannel.BROW_OUTER_UP_RIGHT
+                n == "browdownleft" || n == "brow_down_left" || n == "browdown_l" ->
+                    AvatarBlendshapeChannel.BROW_DOWN_LEFT
+                n == "browdownright" || n == "brow_down_right" || n == "browdown_r" ->
+                    AvatarBlendshapeChannel.BROW_DOWN_RIGHT
 
                 // Primary jaw & lip articulation
                 n == "jawopen" || n == "jaw_open" || n == "mouthopen" || n == "mouth_open" ->

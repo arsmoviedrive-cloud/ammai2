@@ -16,7 +16,7 @@ import java.nio.ByteOrder
  */
 @Immutable
 sealed class GlbModelSource {
-    /** Found in Android assets (e.g. `app/src/main/assets/amma.glb`). */
+    /** Found in Android assets (e.g. `app/src/main/assets/avatars/amma.glb`). */
     data class BundledAsset(val assetPath: String) : GlbModelSource()
 
     /** Imported by the user into app-private storage via the Android Document Picker. */
@@ -28,10 +28,11 @@ sealed class GlbModelSource {
 
 /**
  * Locates, validates, and loads binary glTF 2.0 (`.glb`) avatar models from Android assets
- * (`amma.glb` / `models/amma.glb`) or user-imported app storage.
+ * (`avatars/amma.glb` primary, with `amma.glb` / `models/amma.glb` fallbacks) or user-imported app storage.
  */
 object GlbAssetLocator {
-    val DEFAULT_ASSET_PATHS: List<String> = listOf("amma.glb", "models/amma.glb")
+    const val PRIMARY_ASSET_PATH: String = "avatars/amma.glb"
+    val DEFAULT_ASSET_PATHS: List<String> = listOf(PRIMARY_ASSET_PATH, "amma.glb", "models/amma.glb")
     private const val IMPORTED_GLB_FILENAME = "amma_imported.glb"
 
     // Binary glTF 2.0 header magic bytes: ASCII "glTF" (0x67, 0x6C, 0x54, 0x46)
@@ -44,7 +45,7 @@ object GlbAssetLocator {
     /**
      * Resolves the highest-priority valid `.glb` model source:
      * 1. User-imported `.glb` file in internal app storage (if present and valid).
-     * 2. Bundled Android asset `amma.glb` or `models/amma.glb` (if present and valid).
+     * 2. Bundled Android asset `avatars/amma.glb` (primary), `amma.glb`, or `models/amma.glb` (if present and valid).
      * 3. [GlbModelSource.Missing] with the searched paths so the UI shows clear import guidance.
      */
     fun resolve(

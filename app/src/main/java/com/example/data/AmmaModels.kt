@@ -158,7 +158,38 @@ data class TranscriptEntry(
 )
 
 /**
- * Selects which live talking avatar backend drives the conversation.
+ * Selects the ₹0 free-tier AI voice conversation engine:
+ *  - [GEMINI_LIVE_FREE]: Bidirectional Gemini Live free tier via Firebase AI Logic.
+ *  - [LOCAL_TAMIL_PIPER_TTS]: Free local Tamil female TTS (prefers installed Piper Rasa Female,
+ *    or built-in Android ta-IN TTS) paired with Gemini 3.8 Flash free tier.
+ */
+enum class AmmaVoiceEngine(
+    val id: String,
+    val displayName: String,
+    val badge: String,
+    val subtitle: String
+) {
+    GEMINI_LIVE_FREE(
+        id = "gemini_live_free",
+        displayName = "Gemini Live Voice (Free Tier)",
+        badge = "₹0 Free Tier",
+        subtitle = "Real-time two-way Tamil voice via Firebase AI Logic (subject to Google free quota)"
+    ),
+    LOCAL_TAMIL_PIPER_TTS(
+        id = "local_tamil_piper_tts",
+        displayName = "Free Local Tamil Voice (Piper / Device TTS)",
+        badge = "₹0 Local Voice",
+        subtitle = "Prefers open-source Piper Tamil (Rasa Female) or device ta-IN TTS + Gemini 3.8 Flash free tier"
+    );
+
+    companion object {
+        fun fromId(id: String?): AmmaVoiceEngine =
+            entries.firstOrNull { it.id == id } ?: GEMINI_LIVE_FREE
+    }
+}
+
+/**
+ * Selects which talking avatar engine drives the conversation.
  */
 enum class AmmaAvatarEngine(
     val id: String,
@@ -167,18 +198,18 @@ enum class AmmaAvatarEngine(
 ) {
     AVATAR_3D_GLB(
         id = "avatar_3d_glb",
-        displayName = "3D Mother Avatar (amma.glb)",
-        subtitle = "Full-screen SceneView + Google Filament 3D character with blendshape & jaw lip-sync"
+        displayName = "3D Mother Avatar — Filament GLB (₹0 Local)",
+        subtitle = "Free local Google Filament 3D model from Blender/TripoSR with blinking, smiling & lip-sync"
     ),
     FIREBASE_MESH(
         id = "firebase_mesh",
-        displayName = "Firebase AI Logic + 60 FPS Mesh",
-        subtitle = "Instant zero-key Gemini Live audio with real-time facial mesh over her photo"
+        displayName = "2.5D Animated Mother Portrait (₹0 Local)",
+        subtitle = "Instant ₹0 on-device 60 FPS animated portrait over her photo (blinking, smiling, head & mouth)"
     ),
     VERTEX_LIVE_VIDEO(
         id = "vertex_live_video",
-        displayName = "Vertex AI gemini-3.8-live Video",
-        subtitle = "Native 24 FPS live talking video stream via Vertex AI LlmBidiService WebSocket"
+        displayName = "External Vertex Video (Optional / May Require Billing)",
+        subtitle = "Optional external cloud video stream — disabled by default in ₹0 Free Mode"
     );
 
     companion object {
@@ -292,6 +323,7 @@ enum class AppThemePreset(
 data class AmmaSettings(
     val language: AmmaLanguage = AmmaLanguage.TAMIL,
     val voice: AmmaVoice = AmmaVoice.KORE,
+    val voiceEngine: AmmaVoiceEngine = AmmaVoiceEngine.GEMINI_LIVE_FREE,
     val petName: String = "கண்ணா",
     val customPortraitPath: String? = null,
     val customGlbPath: String? = null,

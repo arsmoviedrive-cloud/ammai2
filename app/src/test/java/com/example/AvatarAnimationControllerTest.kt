@@ -182,5 +182,67 @@ class AvatarAnimationControllerTest {
         assertTrue(GlbAssetLocator.hasGlbMagicHeader(validGlbHeader))
         assertFalse(GlbAssetLocator.hasGlbMagicHeader(invalidPngHeader))
         assertFalse(GlbAssetLocator.hasGlbMagicHeader(byteArrayOf(0x67, 0x6C, 0x54, 0x46)))
+        assertEquals("avatars/amma.glb", GlbAssetLocator.PRIMARY_ASSET_PATH)
+        assertEquals("avatars/amma.glb", GlbAssetLocator.DEFAULT_ASSET_PATHS.first())
+    }
+
+    @Test
+    fun `smile and eyebrow blendshape controls map and respond smoothly`() {
+        val morphNames = listOf(
+            "browInnerUp",
+            "browOuterUpLeft",
+            "browOuterUpRight",
+            "browDownLeft",
+            "browDownRight",
+            "mouthSmileLeft",
+            "mouthSmileRight"
+        )
+        val mapping = AvatarAnimationController.mapMorphTargetNames(morphNames)
+
+        assertEquals(AvatarBlendshapeChannel.BROW_INNER_UP, mapping[0])
+        assertEquals(AvatarBlendshapeChannel.BROW_OUTER_UP_LEFT, mapping[1])
+        assertEquals(AvatarBlendshapeChannel.BROW_OUTER_UP_RIGHT, mapping[2])
+        assertEquals(AvatarBlendshapeChannel.BROW_DOWN_LEFT, mapping[3])
+        assertEquals(AvatarBlendshapeChannel.BROW_DOWN_RIGHT, mapping[4])
+
+        val controller = AvatarAnimationController(random = Random(9))
+        val baselinePose = controller.step(
+            deltaSec = 1f / 30f,
+            audioAmplitude = 0f,
+            isAiSpeechPlaying = false
+        )
+
+        controller.setExpressionControls(smileOffset = 0.30f, eyebrowOffset = 0.35f)
+        var raisedPose = baselinePose
+        repeat(20) {
+            raisedPose = controller.step(
+                deltaSec = 1f / 30f,
+                audioAmplitude = 0f,
+                isAiSpeechPlaying = false
+            )
+        }
+
+        assertTrue(
+            "Expected smile control to increase smileWeight (${raisedPose.smileWeight} vs ${baselinePose.smileWeight})",
+            raisedPose.smileWeight > baselinePose.smileWeight + 0.15f
+        )
+        assertTrue(
+            "Expected eyebrow control to raise browInnerUp and browOuterUpLeft",
+            raisedPose.browLiftWeight > 0.20f && raisedPose.browOuterUpLeft > 0.15f
+        )
+
+        controller.setExpressionControls(smileOffset = 0f, eyebrowOffset = -0.25f)
+        var softenedPose = raisedPose
+        repeat(20) {
+            softenedPose = controller.step(
+                deltaSec = 1f / 30f,
+                audioAmplitude = 0f,
+                isAiSpeechPlaying = false
+            )
+        }
+        assertTrue(
+            "Expected negative eyebrow control to engage browDown weight",
+            softenedPose.browDownWeight > 0.10f
+        )
     }
 }

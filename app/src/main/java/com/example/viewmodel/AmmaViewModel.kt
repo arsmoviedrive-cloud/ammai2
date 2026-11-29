@@ -36,6 +36,7 @@ import com.example.data.AmmaLanguage
 import com.example.data.AmmaPreferencesRepository
 import com.example.data.AmmaSettings
 import com.example.data.AmmaVoice
+import com.example.data.AmmaVoiceEngine
 import com.example.data.AppFontColorPreset
 import com.example.data.AppFontSize
 import com.example.data.AppThemePreset
@@ -49,6 +50,8 @@ import com.example.data.TranscriptEntry
 import com.example.data.TranscriptSpeaker
 import com.example.data.VertexAvatarSource
 import com.example.live.CompositeLiveConversationGateway
+import com.example.live.FreeTierLocalVoiceGateway
+import com.example.live.FreeTierQuotaHandler
 import com.example.live.LiveConnectOptions
 import com.example.live.LiveConversationGateway
 import com.example.live.LiveSessionEvent
@@ -112,6 +115,7 @@ data class AmmaUiState(
     val isLoadingReleaseHistory: Boolean = false,
     val releaseHistory: List<com.example.update.AppUpdateInfo> = emptyList(),
     val releaseHistoryError: String? = null,
+    val isQuotaFallbackSuggested: Boolean = false,
     val errorMessage: String? = null
 )
 
@@ -342,6 +346,7 @@ class AmmaViewModel(
                     connectionState = CallConnectionState.CONNECTING,
                     isMicMuted = false,
                     isAmmaSpeaking = false,
+                    isQuotaFallbackSuggested = false,
                     errorMessage = null
                 )
             }
@@ -381,6 +386,7 @@ class AmmaViewModel(
                     petName = settings.petName,
                     requestOptions = LiveConnectOptions(
                         avatarEngine = settings.avatarEngine,
+                        voiceEngine = settings.voiceEngine,
                         vertexAvatarSource = settings.vertexAvatarSource,
                         prebuiltAvatarName = settings.prebuiltAvatarName,
                         motherPortraitBitmap = _uiState.value.portraitBitmap
@@ -418,8 +424,10 @@ class AmmaViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start Amma Live conversation", e)
+                val classified = FreeTierQuotaHandler.classify(e)
                 handleSessionFailure(
-                    e.localizedMessage ?: "Could not connect to Gemini Live. Please try again."
+                    message = classified.userMessage,
+                    suggestLocalVoiceFallback = classified.suggestLocalVoiceFallback
                 )
             }
         }
@@ -875,6 +883,33 @@ class AmmaViewModel(
         viewModelScope.launch { settingsStore.updateVoice(voice) }
     }
 
+    fun updateVoiceEngine(engine: AmmaVoiceEngine) {
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(voiceEngine = engine),
+                isQuotaFallbackSuggested = false
+            )
+        }
+        viewModelScope.launch { settingsStore.updateVoiceEngine(engine) }
+    }
+
+    /**
+     * Switches to the ₹0 Free Local Tamil Voice (Piper / Device TTS + Gemini 3.8 Flash free tier)
+     * and restarts the conversation cleanly when Gemini Live free-tier quota is reached.
+     */
+    fun switchToFreeLocalVoiceAndRetry() {
+        updateVoiceEngine(AmmaVoiceEngine.LOCAL_TAMIL_PIPER_TTS)
+        _uiState.update {
+            it.copy(
+                talkingMode = TalkingMode.LIVE_AI,
+                errorMessage = null,
+                isQuotaFallbackSuggested = false,
+                connectionState = CallConnectionState.IDLE
+            )
+        }
+        startConversation()
+    }
+
     fun updatePetName(petName: String) {
         viewModelScope.launch { settingsStore.updatePetName(petName) }
     }
@@ -983,6 +1018,7 @@ class AmmaViewModel(
         _uiState.update {
             it.copy(
                 errorMessage = null,
+                isQuotaFallbackSuggested = false,
                 connectionState = if (it.connectionState == CallConnectionState.ERROR) {
                     CallConnectionState.IDLE
                 } else {
@@ -1162,7 +1198,13 @@ class AmmaViewModel(
         }
     }
 
-    private fun handleSessionFailure(message: String) {
+    private fun handleSessionFailure(
+        message: String,
+        suggestLocalVoiceFallback: Boolean? = null
+    ) {
+        val classified = FreeTierQuotaHandler.classify(message)
+        val shouldSuggestLocal = suggestLocalVoiceFallback ?: classified.suggestLocalVoiceFallback
+        val alreadyLocal = _uiState.value.settings.voiceEngine == AmmaVoiceEngine.LOCAL_TAMIL_PIPER_TTS
         audioEngine.stopAll()
         tomEchoVadRecorder.reset()
         lipSyncController.resetToNeutral()
@@ -1178,7 +1220,8 @@ class AmmaViewModel(
                 isAmmaSpeaking = false,
                 isUserSpeaking = false,
                 micLevel = 0f,
-                errorMessage = message
+                isQuotaFallbackSuggested = shouldSuggestLocal && !alreadyLocal,
+                errorMessage = classified.userMessage
             )
         }
     }
@@ -1487,7 +1530,9 @@ class AmmaViewModel(
                     return AmmaViewModel(
                         appContext = application,
                         settingsStore = AmmaPreferencesRepository(application),
-                        liveGateway = CompositeLiveConversationGateway(),
+                        liveGateway = CompositeLiveConversationGateway(
+                            localVoiceGateway = FreeTierLocalVoiceGateway(context = application)
+                        ),
                         audioEngine = AndroidLiveAudioEngine(application)
                     ) as T
                 }

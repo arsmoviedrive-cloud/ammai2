@@ -64,10 +64,10 @@
 
     <string name="avatar_3d_missing_title">3D Mother Avatar Ready</string>
     <string name="avatar_3d_missing_badge">amma.glb not found</string>
-    <string name="avatar_3d_missing_subtitle">Import your 3D mother model to enable full-screen Google Filament rendering with blinking, smiling, breathing, and audio-synced jaw &amp; viseme lip-sync.</string>
-    <string name="avatar_3d_step_assets">1. Bundle in project: copy your GLB file to app/src/main/assets/amma.glb and rebuild.</string>
-    <string name="avatar_3d_step_device">2. Or import now: tap below to load amma.glb directly from your device storage.</string>
-    <string name="avatar_3d_step_rig">Supports ARKit / ReadyPlayerMe / Oculus blendshapes (jawOpen, eyeBlink, mouthSmile, viseme_*) and skeletal rigs.</string>
+    <string name="avatar_3d_missing_subtitle">To preserve your mother\'s real likeness, no generic 3D face is generated. Replace this temporary 3D studio placeholder with your custom rigged mother model for full-screen Filament rendering and live Gemini audio lip-sync.</string>
+    <string name="avatar_3d_step_assets">1. Drop-in asset: copy your rigged mother GLB to app/src/main/assets/avatars/amma.glb and rebuild — the placeholder is replaced automatically.</string>
+    <string name="avatar_3d_step_device">2. Or hot-load now: tap below to import amma.glb directly from your device storage.</string>
+    <string name="avatar_3d_step_rig">Rig support: rigged skeleton (Head, Neck, Jaw, Spine) + ARKit / Oculus blendshapes (jawOpen, eyeBlinkLeft/Right, mouthSmileLeft/Right, browInnerUp, browOuterUpLeft/Right, browDownLeft/Right, viseme_*).</string>
     <string name="avatar_3d_import_button">Import amma.glb</string>
     <string name="avatar_3d_switch_mesh_button">Switch to 2D Photo Mesh</string>
     <string name="avatar_3d_loading">Loading 3D Mother Avatar…</string>
@@ -112,4 +112,11 @@
     <string name="update_status_up_to_date">You are up to date (v%1$s).</string>
     <string name="update_status_available">Update %1$s is available on GitHub!</string>
     <string name="update_status_no_releases">Connected to GitHub repository — no tagged releases published yet.</string>
+
+    <string name="free_mode_section_title">₹0 Free Development Mode &amp; Disclosures</string>
+    <string name="free_mode_badge">₹0 Budget • No Paid APIs</string>
+    <string name="free_mode_voice_engine_title">Voice Engine (Free Tier / Local Piper Tamil)</string>
+    <string name="free_mode_piper_tip">Tip: Install a free open-source Piper Android TTS engine with the ta_IN-rasa-medium (Rasa Female) voice and Amma AI will automatically prefer it for offline Tamil speech.</string>
+    <string name="free_mode_3d_workflow_tip">Free 3D workflow: Create your rigged mother amma.glb locally in Blender / TripoSR and place it in app/src/main/assets/avatars/amma.glb, or use the 2.5D Animated Portrait on Android-only devices.</string>
+    <string name="free_mode_switch_local_voice">Use Free Local Voice</string>
 </resources>

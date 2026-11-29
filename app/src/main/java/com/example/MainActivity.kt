@@ -16,6 +16,7 @@ import com.example.firebase.configureAppCheck
 import com.example.ui.AmmaConversationRoute
 import com.example.ui.theme.AmmaAiTheme
 import com.example.viewmodel.AmmaViewModel
+import com.example.viewmodel.AvatarViewModel
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -30,10 +31,16 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
 
-        // STEP 3: Render Amma AI V6 with live persistent theme, font size, font colour & UI language
+        // STEP 3: Render Amma AI with live persistent theme, font size, font colour, UI language & 3D AvatarViewModel
         setContent {
             val ammaViewModel: AmmaViewModel = viewModel(
                 factory = AmmaViewModel.provideFactory(application)
+            )
+            val avatarViewModel: AvatarViewModel = viewModel(
+                factory = AvatarViewModel.provideFactory(
+                    animationController = ammaViewModel.avatar3DAnimationController,
+                    application = application
+                )
             )
             val uiState by ammaViewModel.uiState.collectAsStateWithLifecycle()
             val settings = uiState.settings
@@ -46,7 +53,10 @@ class MainActivity : ComponentActivity() {
                 appUiLanguage = settings.appUiLanguage
             ) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    AmmaConversationRoute(viewModel = ammaViewModel)
+                    AmmaConversationRoute(
+                        viewModel = ammaViewModel,
+                        avatarViewModel = avatarViewModel
+                    )
                 }
             }
         }
