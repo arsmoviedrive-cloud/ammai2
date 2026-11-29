@@ -1,6 +1,9 @@
 package com.example.live
 
+import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.MediaRecorder
 import android.util.Log
 import com.example.data.AmmaAvatarEngine
 import com.example.data.AmmaLanguage
@@ -10,27 +13,21 @@ import com.example.data.VertexAvatarSource
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.AudioTranscriptionConfig
+import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.InlineData
-import com.google.firebase.ai.type.InlineDataPart
-import com.google.firebase.ai.type.LiveServerContent
-import com.google.firebase.ai.type.LiveServerGoAway
 import com.google.firebase.ai.type.LiveSession
 import com.google.firebase.ai.type.PublicPreviewAPI
 import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.SpeechConfig
 import com.google.firebase.ai.type.Voice
 import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.liveAudioConversationConfig
 import com.google.firebase.ai.type.liveGenerationConfig
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
 private const val TAG = "GeminiLiveManager"
@@ -67,6 +64,15 @@ sealed interface LiveSessionEvent {
  */
 interface LiveConversationGateway {
     val events: Flow<LiveSessionEvent>
+
+    /**
+     * True when the gateway manages its own full-duplex Android microphone & speaker audio
+     * (e.g. Firebase AI Logic `LiveSession.startAudioConversation()`), so the ViewModel should
+     * not open a duplicate `AudioRecord`/`AudioTrack`.
+     */
+    val managesNativeAudio: Boolean
+        get() = false
+
     suspend fun connect(
         language: AmmaLanguage,
         voice: AmmaVoice,
@@ -77,12 +83,13 @@ interface LiveConversationGateway {
     suspend fun sendAudioChunk(pcm16kBytes: ByteArray)
     suspend fun sendUserText(text: String)
     suspend fun triggerOpeningGreeting(language: AmmaLanguage, petName: String)
+    suspend fun setMicMuted(muted: Boolean) {}
     suspend fun disconnect()
 }
 
 /**
  * Routes live sessions seamlessly between:
- *  1. Firebase AI Logic (`gemini-3.1-flash-live-preview` free tier) + Local 2.5D/3D Filament Avatar
+ *  1. Firebase AI Logic (`gemini-3.1-flash-live-preview` free tier via `startAudioConversation()`)
  *  2. ₹0 Free Local Tamil Voice (`FreeTierLocalVoiceGateway`: `gemini-3.8-flash` free tier + Piper / Android TTS)
  *  3. Optional external Vertex AI Video gateway (only if explicitly configured & selected)
  */
@@ -100,6 +107,9 @@ class CompositeLiveConversationGateway(
         localVoiceGateway.events,
         vertexGateway.events
     )
+
+    override val managesNativeAudio: Boolean
+        get() = activeGateway.managesNativeAudio
 
     override suspend fun connect(
         language: AmmaLanguage,
@@ -129,6 +139,10 @@ class CompositeLiveConversationGateway(
         activeGateway.triggerOpeningGreeting(language, petName)
     }
 
+    override suspend fun setMicMuted(muted: Boolean) {
+        activeGateway.setMicMuted(muted)
+    }
+
     override suspend fun disconnect() {
         firebaseGateway.disconnect()
         localVoiceGateway.disconnect()
@@ -137,7 +151,10 @@ class CompositeLiveConversationGateway(
 }
 
 /**
- * Firebase AI Logic implementation of the Gemini Live API using `gemini-3.1-flash-live-preview`.
+ * Firebase AI Logic implementation of the Gemini Live API using
+ * `Firebase.ai(backend = GenerativeBackend.googleAI()).liveModel("gemini-3.1-flash-live-preview")`
+ * and `LiveSession.startAudioConversation(...)`.
+ *
  * Secured transparently via Firebase App Check — no hardcoded or client-side API key needed.
  */
 @OptIn(PublicPreviewAPI::class)
@@ -151,9 +168,9 @@ class FirebaseGeminiLiveGateway : LiveConversationGateway {
     private val _events = MutableSharedFlow<LiveSessionEvent>(extraBufferCapacity = 128)
     override val events: Flow<LiveSessionEvent> = _events.asSharedFlow()
 
-    private val gatewayScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    override val managesNativeAudio: Boolean = true
+
     private var liveSession: LiveSession? = null
-    private var receiveJob: Job? = null
 
     override suspend fun connect(
         language: AmmaLanguage,
@@ -165,7 +182,9 @@ class FirebaseGeminiLiveGateway : LiveConversationGateway {
 
         val systemInstructionText = AmmaPersonaPrompt.buildSystemInstruction(language, petName)
 
-        val liveModel = Firebase.ai.liveModel(
+        val liveModel = Firebase.ai(
+            backend = GenerativeBackend.googleAI()
+        ).liveModel(
             modelName = LIVE_MODEL_NAME,
             generationConfig = liveGenerationConfig {
                 responseModality = ResponseModality.AUDIO
@@ -191,65 +210,77 @@ class FirebaseGeminiLiveGateway : LiveConversationGateway {
         }
 
         liveSession = session
+
+        try {
+            startManagedAudioConversation(session)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start Gemini Live audio conversation", e)
+            disconnect()
+            throw e
+        }
+
         _events.tryEmit(LiveSessionEvent.Connected)
+    }
 
-        receiveJob = gatewayScope.launch {
-            try {
-                session.receive().collect { serverMessage ->
-                    when (serverMessage) {
-                        is LiveServerContent -> {
-                            if (serverMessage.interrupted) {
-                                _events.tryEmit(LiveSessionEvent.Interrupted)
-                            }
-
-                            serverMessage.inputTranscription?.text?.takeIf { it.isNotEmpty() }?.let { delta ->
-                                _events.tryEmit(LiveSessionEvent.InputTranscriptDelta(delta))
-                            }
-
-                            serverMessage.outputTranscription?.text?.takeIf { it.isNotEmpty() }?.let { delta ->
-                                _events.tryEmit(LiveSessionEvent.OutputTranscriptDelta(delta))
-                            }
-
-                            serverMessage.content?.parts?.forEach { part ->
-                                if (part is InlineDataPart && part.mimeType.startsWith("audio/")) {
-                                    val bytes = part.inlineData
-                                    if (bytes.isNotEmpty()) {
-                                        _events.tryEmit(LiveSessionEvent.AudioChunk(bytes))
-                                    }
-                                }
-                            }
-
-                            if (serverMessage.turnComplete) {
-                                _events.tryEmit(LiveSessionEvent.TurnComplete)
-                            }
-                        }
-
-                        is LiveServerGoAway -> {
-                            Log.w(TAG, "Gemini Live server requested graceful reconnect (GoAway)")
-                            _events.tryEmit(
-                                LiveSessionEvent.Error(
-                                    "Session reached server time limit. Tap Start Conversation to continue."
-                                )
-                            )
-                        }
-
-                        else -> Unit
-                    }
+    @SuppressLint("MissingPermission")
+    private suspend fun startManagedAudioConversation(session: LiveSession) {
+        if (session.isClosed() || session.isAudioConversationActive()) return
+        val config = liveAudioConversationConfig {
+            enableInterruptions = true
+            initializationHandler = { audioRecordBuilder, audioTrackBuilder ->
+                runCatching {
+                    audioRecordBuilder.setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 }
-                _events.tryEmit(LiveSessionEvent.Closed)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Gemini Live receive stream error", e)
-                val classified = FreeTierQuotaHandler.classify(e)
-                _events.tryEmit(LiveSessionEvent.Error(classified.userMessage))
+                runCatching {
+                    audioTrackBuilder.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                }
             }
+            transcriptHandler = { inputTranscription, outputTranscription ->
+                inputTranscription?.text?.takeIf { it.isNotEmpty() }?.let { delta ->
+                    _events.tryEmit(LiveSessionEvent.InputTranscriptDelta(delta))
+                }
+                outputTranscription?.text?.takeIf { it.isNotEmpty() }?.let { delta ->
+                    _events.tryEmit(LiveSessionEvent.OutputTranscriptDelta(delta))
+                }
+            }
+            goAwayHandler = { _ ->
+                Log.w(TAG, "Gemini Live server requested graceful reconnect (GoAway)")
+                _events.tryEmit(
+                    LiveSessionEvent.Error(
+                        "Session reached server time limit. Tap Start Conversation to continue."
+                    )
+                )
+            }
+        }
+        session.startAudioConversation(config)
+    }
+
+    override suspend fun setMicMuted(muted: Boolean) {
+        val session = liveSession ?: return
+        if (session.isClosed()) return
+        runCatching {
+            if (muted) {
+                if (session.isAudioConversationActive()) {
+                    session.stopAudioConversation()
+                }
+            } else {
+                startManagedAudioConversation(session)
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to toggle LiveSession audio conversation mute=$muted", err)
         }
     }
 
     override suspend fun sendAudioChunk(pcm16kBytes: ByteArray) {
         val session = liveSession ?: return
-        if (session.isClosed() || pcm16kBytes.isEmpty()) return
+        if (session.isClosed() || session.isAudioConversationActive() || pcm16kBytes.isEmpty()) return
         try {
             session.sendAudioRealtime(InlineData(pcm16kBytes, INPUT_PCM_MIME))
         } catch (e: CancellationException) {
@@ -273,12 +304,13 @@ class FirebaseGeminiLiveGateway : LiveConversationGateway {
     }
 
     override suspend fun disconnect() {
-        receiveJob?.cancel()
-        receiveJob = null
         val session = liveSession
         liveSession = null
         if (session != null) {
             runCatching {
+                if (session.isAudioConversationActive()) {
+                    session.stopAudioConversation()
+                }
                 session.stopReceiving()
                 session.close()
             }.onFailure {

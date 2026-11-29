@@ -51,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,6 +73,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.avatar.AvatarAnimationController
@@ -142,6 +146,22 @@ fun AmmaConversationRoute(
     val animState by viewModel.avatarAnimState.collectAsStateWithLifecycle()
     val lipSyncFrame by viewModel.lipSyncFrame.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Speak Amma's loving welcome message aloud every time the app starts/opens
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.onAppStarted()
+                Lifecycle.Event.ON_STOP -> viewModel.onAppStopped()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(uiState.glbModelSource, avatarViewModel) {
         avatarViewModel?.syncModelSource(uiState.glbModelSource)
@@ -749,11 +769,6 @@ private fun ImmersiveSubtitlesOverlay(
     val tamilTypography = LocalAmmaTamilTypography.current
 
     val latestTranscript = uiState.transcripts.lastOrNull()
-    val subtitleText = latestTranscript?.text ?: if (uiState.settings.petName.isNotBlank() && uiState.settings.petName != "கண்ணா") {
-        "வணக்கம் ${uiState.settings.petName}! எப்படி இருக்கே? சாப்பிட்டியா?"
-    } else {
-        stringResource(R.string.sample_greeting_tamil)
-    }
 
     Column(
         modifier = modifier
@@ -762,33 +777,25 @@ private fun ImmersiveSubtitlesOverlay(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = colors.glassSurface,
-            border = BorderStroke(1.dp, colors.border)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+        if (latestTranscript != null) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = colors.glassSurface,
+                border = BorderStroke(1.dp, colors.border)
             ) {
-                Text(
-                    text = subtitleText,
-                    style = tamilTypography.transcript,
-                    color = colors.primaryText,
-                    textAlign = TextAlign.Center,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (latestTranscript == null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
-                        text = stringResource(R.string.sample_greeting_translation),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.secondaryText,
+                        text = latestTranscript.text,
+                        style = tamilTypography.transcript,
+                        color = colors.primaryText,
                         textAlign = TextAlign.Center,
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -894,13 +901,31 @@ private fun TopHudBar(
                         )
                 )
                 Column {
-                    Text(
-                        text = statusPrimary,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.primaryText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.accentGlow,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("amma_ai_title")
+                        )
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.mutedText
+                        )
+                        Text(
+                            text = statusPrimary,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.primaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Text(
                         text = statusTa,
                         style = tamilTypography.caption,

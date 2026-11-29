@@ -54,8 +54,8 @@ object VoicePitchShifter {
         }
 
         // Gentle auto-gain boost for quiet phone microphones (capped to prevent boosting room noise)
-        val targetPeak = 24_500f
-        val gain = (targetPeak / peak).coerceIn(0.95f, 3.2f)
+        val targetPeak = 28_500f
+        val gain = (targetPeak / peak).coerceIn(1.0f, 3.8f)
 
         val fadeSamples = minOf((outputRateHz * 0.012f).toInt(), outSamples / 4).coerceAtLeast(1)
         val outBytes = ByteArray(outSamples * 2)
@@ -108,7 +108,7 @@ object VoicePitchShifter {
                 val wave = 0.72 * sin(2.0 * PI * freq * t) +
                     0.22 * sin(2.0 * PI * freq * 2.0 * t) +
                     0.06 * sin(2.0 * PI * freq * 3.0 * t)
-                val sample = (wave * attack * decay * 9_500.0)
+                val sample = (wave * attack * decay * 21_500.0)
                     .toInt()
                     .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                 stream.write(sample and 0xFF)

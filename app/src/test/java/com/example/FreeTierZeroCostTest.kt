@@ -7,14 +7,18 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.example.audio.LocalTamilTtsEngine
 import com.example.audio.WavPcmDecoder
+import com.example.avatar.GlbAssetLocator
+import com.example.avatar.GlbModelSource
 import com.example.data.AmmaLanguage
 import com.example.data.AmmaSettings
 import com.example.data.AmmaVoice
 import com.example.data.AmmaVoiceEngine
 import com.example.data.AvatarAnimationState
 import com.example.data.CallConnectionState
+import com.example.live.AmmaPersonaPrompt
 import com.example.live.CompositeLiveConversationGateway
 import com.example.live.FreeTierErrorKind
+import com.example.live.FreeTierModelRegistry
 import com.example.live.FreeTierQuotaHandler
 import com.example.live.LiveConnectOptions
 import com.example.live.LiveConversationGateway
@@ -33,6 +37,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -119,6 +124,16 @@ class FreeTierZeroCostTest {
         val pcm24k = WavPcmDecoder.decodeWavToPcm24kMono(wav)
         assertEquals(240 * 2, pcm24k.size)
         assertTrue(WavPcmDecoder.decodeWavToPcm24kMono(byteArrayOf(1, 2, 3)).isEmpty())
+
+        // Verify quiet synthesized speech is boosted cleanly for loud speaker playback
+        val boosted = WavPcmDecoder.normalizeSpeechVolumePcm16(pcm24k)
+        val rawPeak = ByteBuffer.wrap(pcm24k).order(ByteOrder.LITTLE_ENDIAN).let { b ->
+            (0 until pcm24k.size / 2).maxOf { kotlin.math.abs(b.getShort(it * 2).toInt()) }
+        }
+        val boostedPeak = ByteBuffer.wrap(boosted).order(ByteOrder.LITTLE_ENDIAN).let { b ->
+            (0 until boosted.size / 2).maxOf { kotlin.math.abs(b.getShort(it * 2).toInt()) }
+        }
+        assertTrue("Expected boosted peak ($boostedPeak) > raw peak ($rawPeak)", boostedPeak > rawPeak * 2)
     }
 
     @Test
@@ -265,5 +280,53 @@ class FreeTierZeroCostTest {
             .assertIsDisplayed()
 
         assertEquals(AmmaVoiceEngine.LOCAL_TAMIL_PIPER_TTS, selectedVoiceEngine)
+    }
+
+    @Test
+    fun `AmmaPersonaPrompt includes requested Chennai Tamil phrases and identity plus non-cloning safeguards`() {
+        val prompt = AmmaPersonaPrompt.buildSystemInstruction(AmmaLanguage.TAMIL, "கண்ணா")
+        assertTrue(prompt.contains("என்ன கண்ணா, எப்படி இருக்க?"))
+        assertTrue(prompt.contains("சாப்பிட்டியா கண்ணா?"))
+        assertTrue(prompt.contains("இன்னைக்கு என்ன நடந்தது?"))
+        assertTrue(prompt.contains("Never claim to be the user's actual human biological mother"))
+        assertTrue(prompt.contains("Never claim to clone"))
+
+        val privacyDisclosed = FreeTierModelRegistry.FREE_TIER_LIMITATIONS.any {
+            it.contains("never saved to device storage by default", ignoreCase = true)
+        }
+        assertTrue("Expected microphone privacy disclosure in FreeTierModelRegistry", privacyDisclosed)
+    }
+
+    @Test
+    fun `GlbAssetLocator auto-detects bundled Amma-ai-optimized glb asset and catches unsupported mobile extensions safely`() {
+        val appContext = RuntimeEnvironment.getApplication()
+        val resolved = GlbAssetLocator.resolveFromAssets(appContext.assets)
+        assertTrue(
+            "Expected bundled .glb avatar to be detected automatically, got $resolved",
+            resolved is GlbModelSource.BundledAsset &&
+                (resolved.assetPath == "avatars/amma.glb" || resolved.assetPath == "avatars/Amma-ai-optimized.glb")
+        )
+        // Verify pre-flight mobile compatibility guard catches unsupported extensions / >400K tris
+        // cleanly in Kotlin before native Filament can crash
+        val compat = GlbAssetLocator.checkFilamentCompatibility(appContext, resolved)
+        if ((resolved as GlbModelSource.BundledAsset).assetPath == "avatars/Amma-ai-optimized.glb") {
+            assertTrue(
+                "Expected pre-flight check to guard against unsupported EXT_texture_webp/KHR_mesh_quantization & 2M tris",
+                compat is GlbAssetLocator.GlbCompatibilityResult.Incompatible
+            )
+        }
+        val cleanMobileJson = """{"asset":{"version":"2.0"},"accessors":[{"type":"SCALAR","count":90000},{"type":"VEC3","count":25000}]}"""
+        assertEquals(
+            GlbAssetLocator.GlbCompatibilityResult.Compatible,
+            GlbAssetLocator.inspectGlbJsonForMobileFilament(cleanMobileJson)
+        )
+    }
+
+    @Test
+    fun `MainActivity cold-launches cleanly without crashing`() {
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        assertFalse("MainActivity should stay open after launch", activity.isFinishing)
+        controller.pause().stop().destroy()
     }
 }

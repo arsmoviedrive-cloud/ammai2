@@ -32,7 +32,8 @@ object FreeTierModelRegistry {
      * Explicit list of free-tier limitations disclosed transparently in Settings.
      */
     val FREE_TIER_LIMITATIONS: List<String> = listOf(
-        "AI uses Firebase AI Logic Gemini free tier ($GEMINI_LIVE_FREE_MODEL / $GEMINI_TEXT_FREE_MODEL) with no embedded API keys and no automatic paid billing; daily and per-minute quotas are controlled by Google.",
+        "AI uses Firebase AI Logic Gemini free tier ($GEMINI_LIVE_FREE_MODEL / $GEMINI_TEXT_FREE_MODEL) with Firebase App Check, no embedded secret API keys, and no automatic paid billing; daily and per-minute quotas are controlled by Google.",
+        "Voice & Privacy: Uses a natural supported AI or local Tamil female voice (never clones a real human voice). Microphone audio is streamed live in memory only and is never saved to device storage by default.",
         "Free local Tamil voice uses Android's on-device TextToSpeech engine and automatically prefers an installed open-source Piper Tamil voice (e.g., Rasa Female) when available on your phone.",
         "3D GLB rendering uses free local Google Filament on-device. Creating a custom 3D model from a photograph with Blender or TripoSR requires a computer; on Android-only devices, the 2.5D animated mother portrait works immediately at ₹0 cost."
     )

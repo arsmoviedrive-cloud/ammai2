@@ -42,6 +42,8 @@ class PortraitMeshRenderer(
         strokeCap = Paint.Cap.ROUND
     }
     private val blushPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val catchlightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val lightSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val mouthPath = Path()
     private val teethPath = Path()
     private val lidPath = Path()
@@ -183,10 +185,23 @@ class PortraitMeshRenderer(
                     }
                 }
 
-                // 5. Gentle Chest/Shoulder Breathing Rhythm in lower third
-                if (v > 0.62f) {
-                    val chestFactor = ((v - 0.62f) / 0.38f).coerceIn(0f, 1f)
-                    dy -= 0.0045f * anim.breathingPhase * chestFactor
+                // 5. Spherical 3D Face-Turn Parallax (center of face leads slightly over hair/background)
+                if (kotlin.math.abs(anim.headYawDeg) > 0.05f || kotlin.math.abs(anim.headPitchDeg) > 0.05f) {
+                    val faceCenterY = (landmarks.eyeCenterY + landmarks.mouthCenterY) * 0.5f
+                    val fx = (u - landmarks.faceCenterX) / (landmarks.eyeDistance * 1.45f)
+                    val fy = (v - faceCenterY) / ((landmarks.chinY - landmarks.eyeCenterY) * 1.55f)
+                    val fDistSq = fx * fx + fy * fy
+                    if (fDistSq < 4.5f) {
+                        val depthWeight = exp(-fDistSq * 0.95f)
+                        dx += (anim.headYawDeg * 0.0024f) * depthWeight
+                        dy += (anim.headPitchDeg * 0.0018f) * depthWeight
+                    }
+                }
+
+                // 6. Gentle Chest/Shoulder Breathing Rhythm in lower third
+                if (v > 0.56f) {
+                    val chestFactor = ((v - 0.56f) / 0.44f).coerceIn(0f, 1f)
+                    dy -= 0.0052f * anim.breathingPhase * chestFactor
                 }
 
                 verts[idx] = left + (u + dx) * width
@@ -221,6 +236,12 @@ class PortraitMeshRenderer(
             meshPaint
         )
 
+        // Subtle 3D golden-hour directional light sheen that shifts naturally with head motion
+        drawDynamic3DLightSheen(canvas, drawRect, landmarks, anim)
+
+        // Luminous living eye specular catchlights (fade out seamlessly when eyes blink)
+        drawLivingEyeCatchlights(canvas, drawRect, landmarks, anim)
+
         // Blend subtle skin-matched eyelid fold during blinks to keep closed eyes organic
         drawEyelidShading(canvas, drawRect, landmarks, anim)
 
@@ -232,6 +253,71 @@ class PortraitMeshRenderer(
         // Blend realistic inner oral cavity & warm shaded teeth/lips strictly when speaking
         if (anim.mouthOpenness > 0.045f) {
             drawOralCavityOverlay(canvas, drawRect, landmarks, anim)
+        }
+    }
+
+    private fun drawDynamic3DLightSheen(
+        canvas: Canvas,
+        drawRect: RectF,
+        landmarks: FacialLandmarks,
+        anim: AvatarAnimationState
+    ) {
+        val w = drawRect.width()
+        val h = drawRect.height()
+        // Golden lamp light glides subtly across face/cheekbone as Amma turns her head or speaks
+        val sheenX = drawRect.left + (landmarks.faceCenterX - 0.06f + anim.headYawDeg * 0.006f) * w
+        val sheenY = drawRect.top + (landmarks.eyeCenterY + 0.02f + anim.headPitchDeg * 0.004f) * h
+        val radius = (landmarks.eyeDistance * w * 1.45f).coerceIn(36f, w * 0.38f)
+        val alpha = (20 + (anim.speakingEnergy * 18f).toInt() + (anim.breathingPhase * 4f).toInt())
+            .coerceIn(10, 44)
+
+        val warmGold = Color.rgb(255, 224, 178)
+        lightSheenPaint.shader = RadialGradient(
+            sheenX,
+            sheenY,
+            radius,
+            intArrayOf(
+                withAlpha(warmGold, alpha),
+                withAlpha(warmGold, (alpha * 0.35f).toInt()),
+                withAlpha(warmGold, 0)
+            ),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(sheenX, sheenY, radius, lightSheenPaint)
+    }
+
+    private fun drawLivingEyeCatchlights(
+        canvas: Canvas,
+        drawRect: RectF,
+        landmarks: FacialLandmarks,
+        anim: AvatarAnimationState
+    ) {
+        val w = drawRect.width()
+        val h = drawRect.height()
+        val eyeW = landmarks.eyeWidth * w
+        val glintRadius = (eyeW * 0.055f).coerceIn(1.3f, 3.6f)
+        val shiftX = anim.headYawDeg * 0.35f
+        val shiftY = anim.headPitchDeg * 0.25f
+
+        val leftOpen = (1f - anim.blinkLeft * 1.8f).coerceIn(0f, 1f)
+        if (leftOpen > 0.1f) {
+            val cx = drawRect.left + landmarks.leftEyeX * w - eyeW * 0.08f + shiftX
+            val cy = drawRect.top + landmarks.leftEyeY * h - eyeW * 0.06f + shiftY
+            catchlightPaint.color = Color.argb((leftOpen * 165f).toInt(), 255, 246, 232)
+            canvas.drawCircle(cx, cy, glintRadius, catchlightPaint)
+            catchlightPaint.color = Color.argb((leftOpen * 95f).toInt(), 255, 232, 196)
+            canvas.drawCircle(cx + glintRadius * 1.5f, cy + glintRadius * 1.2f, glintRadius * 0.55f, catchlightPaint)
+        }
+
+        val rightOpen = (1f - anim.blinkRight * 1.8f).coerceIn(0f, 1f)
+        if (rightOpen > 0.1f) {
+            val cx = drawRect.left + landmarks.rightEyeX * w - eyeW * 0.08f + shiftX
+            val cy = drawRect.top + landmarks.rightEyeY * h - eyeW * 0.06f + shiftY
+            catchlightPaint.color = Color.argb((rightOpen * 165f).toInt(), 255, 246, 232)
+            canvas.drawCircle(cx, cy, glintRadius, catchlightPaint)
+            catchlightPaint.color = Color.argb((rightOpen * 95f).toInt(), 255, 232, 196)
+            canvas.drawCircle(cx + glintRadius * 1.5f, cy + glintRadius * 1.2f, glintRadius * 0.55f, catchlightPaint)
         }
     }
 

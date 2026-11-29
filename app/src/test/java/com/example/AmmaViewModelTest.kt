@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.audio.LiveAudioEngine
+import com.example.audio.StartupWelcomeSpeaker
 import com.example.avatar.AudioFrameMetrics
 import com.example.data.AmmaAvatarEngine
 import com.example.data.AmmaLanguage
@@ -173,6 +174,184 @@ class AmmaViewModelTest {
             assertNotNull(anim.emotion)
         }
 
+    @Test
+    fun `native startAudioConversation gateway avoids duplicate audio engine, animates lip-sync, and forwards mute`() =
+        runTest(testDispatcher) {
+            val nativeGateway = FakeLiveGateway(nativeAudio = true)
+            val nativeAudio = FakeLiveAudioEngine()
+            val nativeVm = AmmaViewModel(
+                appContext = null,
+                settingsStore = FakeSettingsStore(),
+                liveGateway = nativeGateway,
+                audioEngine = nativeAudio,
+                startAnimationLoopOnInit = false
+            )
+
+            nativeVm.startConversation()
+            advanceUntilIdle()
+
+            assertTrue(nativeGateway.connected)
+            assertEquals("Should not open duplicate AudioRecord when LiveSession manages audio", 0, nativeAudio.captureStarts)
+            assertEquals("Should not open duplicate AudioTrack when LiveSession manages audio", 0, nativeAudio.playbackStarts)
+
+            nativeGateway.emitEvent(LiveSessionEvent.OutputTranscriptDelta("என்ன கண்ணா, எப்படி இருக்க?"))
+            advanceUntilIdle()
+            assertEquals(CallConnectionState.SPEAKING, nativeVm.uiState.value.connectionState)
+            assertTrue(nativeVm.uiState.value.isAmmaSpeaking)
+
+            repeat(8) { nativeVm.stepAvatarBiomechanics(0.016f) }
+            assertTrue(
+                "Expected mouth openness > 0.2 while native audio conversation speaks",
+                nativeVm.avatarAnimState.value.mouthOpenness > 0.2f
+            )
+
+            nativeVm.toggleMute()
+            advanceUntilIdle()
+            assertEquals(true, nativeGateway.lastMutedState)
+
+            nativeGateway.emitEvent(LiveSessionEvent.InputTranscriptDelta("நான் நல்லா இருக்கேன் அம்மா"))
+            advanceUntilIdle()
+            assertFalse(nativeVm.uiState.value.isAmmaSpeaking)
+        }
+
+    @Test
+    fun `onAppStarted speaks welcome message every time app opens with lip-sync and hides on-screen text`() =
+        runTest(testDispatcher) {
+            val welcomeSpeaker = FakeStartupWelcomeSpeaker(pcmResult = ByteArray(1600) { 24 })
+            val customSettings = FakeSettingsStore().apply {
+                updatePetName("தங்கம்")
+                updateLanguage(AmmaLanguage.TAMIL)
+            }
+            val audio = FakeLiveAudioEngine()
+            val vm = AmmaViewModel(
+                appContext = null,
+                settingsStore = customSettings,
+                liveGateway = FakeLiveGateway(),
+                audioEngine = audio,
+                startAnimationLoopOnInit = false,
+                startupWelcomeSpeaker = welcomeSpeaker
+            )
+
+            // First app start
+            vm.onAppStarted()
+            testScheduler.runCurrent()
+
+            assertEquals(1, welcomeSpeaker.spokenTexts.size)
+            assertTrue(welcomeSpeaker.spokenTexts.first().contains("தங்கம்"))
+            assertEquals(CallConnectionState.IDLE, vm.uiState.value.connectionState)
+            assertTrue("Should keep screen clean with no welcome transcript entry", vm.uiState.value.transcripts.isEmpty())
+            assertEquals(1, audio.enqueuedChunks)
+            assertEquals(true, audio.lastUseMediaLoudspeaker)
+
+            // Simulate audio playback driving lip-sync during welcome greeting
+            audio.emitPlaybackMetrics(
+                AudioFrameMetrics(rmsNormalized = 0.7f, zeroCrossingRate = 0.14f, peakNormalized = 0.8f, isVoiceActive = true),
+                playing = true
+            )
+            repeat(6) { vm.stepAvatarBiomechanics(0.016f) }
+            assertTrue("Expected Amma's mouth to animate during spoken startup welcome", vm.avatarAnimState.value.mouthOpenness > 0.2f)
+
+            // App goes to background and starts again -> speaks welcome message again!
+            vm.onAppStopped()
+            assertTrue(welcomeSpeaker.stopCalls >= 1)
+
+            vm.onAppStarted()
+            testScheduler.runCurrent()
+
+            assertEquals("Expected welcome message to be spoken every time app opens", 2, welcomeSpeaker.spokenTexts.size)
+            assertEquals(2, audio.enqueuedChunks)
+
+            // Tapping Start Conversation immediately stops the startup welcome
+            vm.startConversation()
+            advanceUntilIdle()
+            assertTrue(welcomeSpeaker.stopCalls >= 2)
+            assertEquals(CallConnectionState.LISTENING, vm.uiState.value.connectionState)
+        }
+
+    @Test
+    fun `onAppStarted falls back to direct TTS speech with lip-sync when WAV synthesis is unavailable`() =
+        runTest(testDispatcher) {
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val directSpeaker = FakeStartupWelcomeSpeaker(pcmResult = null, directSpeakGate = gate)
+            val vm = AmmaViewModel(
+                appContext = null,
+                settingsStore = FakeSettingsStore(),
+                liveGateway = FakeLiveGateway(),
+                audioEngine = FakeLiveAudioEngine(),
+                startAnimationLoopOnInit = false,
+                startupWelcomeSpeaker = directSpeaker
+            )
+
+            vm.onAppStarted()
+            testScheduler.runCurrent()
+
+            assertEquals(1, directSpeaker.directSpokenTexts.size)
+            assertTrue(vm.uiState.value.isAmmaSpeaking)
+            assertEquals(CallConnectionState.IDLE, vm.uiState.value.connectionState)
+            repeat(6) { vm.stepAvatarBiomechanics(0.016f) }
+            assertTrue("Expected lip-sync animation during direct TTS welcome fallback", vm.avatarAnimState.value.mouthOpenness > 0.2f)
+
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.isAmmaSpeaking)
+        }
+
+    @Test
+    fun `touching screen triggers reaction and speaks reaction phrase aloud via media loudspeaker`() =
+        runTest(testDispatcher) {
+            val speaker = FakeStartupWelcomeSpeaker(pcmResult = ByteArray(1600) { 24 })
+            val audio = FakeLiveAudioEngine()
+            val vm = AmmaViewModel(
+                appContext = null,
+                settingsStore = FakeSettingsStore(),
+                liveGateway = FakeLiveGateway(),
+                audioEngine = audio,
+                startAnimationLoopOnInit = false,
+                startupWelcomeSpeaker = speaker
+            )
+
+            // Tap Amma's forehead/cheek on screen
+            vm.onAvatarTap(normX = 0.5f, normY = 0.12f)
+            testScheduler.runCurrent()
+
+            assertNotNull("Expected active touch reaction", vm.uiState.value.activeReaction)
+            assertEquals(1, speaker.spokenTexts.size)
+            assertEquals(
+                vm.uiState.value.activeReaction!!.type.tamilPhrase,
+                speaker.spokenTexts.first()
+            )
+            assertEquals(true, audio.lastUseMediaLoudspeaker)
+            assertEquals(1, audio.enqueuedChunks)
+        }
+
+    private class FakeStartupWelcomeSpeaker(
+        private val pcmResult: ByteArray? = null,
+        private val directSpeakGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    ) : StartupWelcomeSpeaker {
+        val spokenTexts = mutableListOf<String>()
+        val directSpokenTexts = mutableListOf<String>()
+        var stopCalls = 0
+        var shutdownCalls = 0
+
+        override suspend fun synthesizeWelcomePcm24k(text: String, language: AmmaLanguage): ByteArray? {
+            spokenTexts.add(text)
+            return pcmResult
+        }
+
+        override suspend fun speakDirectly(text: String, language: AmmaLanguage) {
+            directSpokenTexts.add(text)
+            directSpeakGate?.await()
+        }
+
+        override fun stop() {
+            stopCalls++
+        }
+
+        override fun shutdown() {
+            shutdownCalls++
+        }
+    }
+
     private class FakeSettingsStore : SettingsStore {
         private val flow = MutableStateFlow(AmmaSettings())
         override val settingsFlow: Flow<AmmaSettings> = flow.asStateFlow()
@@ -201,11 +380,15 @@ class AmmaViewModelTest {
             flow.update { it.copy(customGlbPath = filePath) }
     }
 
-    private class FakeLiveGateway : LiveConversationGateway {
+    private class FakeLiveGateway(
+        private val nativeAudio: Boolean = false
+    ) : LiveConversationGateway {
         private val _events = MutableSharedFlow<LiveSessionEvent>(extraBufferCapacity = 32)
         override val events: Flow<LiveSessionEvent> = _events.asSharedFlow()
+        override val managesNativeAudio: Boolean get() = nativeAudio
         var connected = false
         var greetingTriggered = false
+        var lastMutedState: Boolean? = null
 
         fun emitEvent(event: LiveSessionEvent) {
             _events.tryEmit(event)
@@ -227,6 +410,10 @@ class AmmaViewModelTest {
             greetingTriggered = true
         }
 
+        override suspend fun setMicMuted(muted: Boolean) {
+            lastMutedState = muted
+        }
+
         override suspend fun disconnect() {
             connected = false
         }
@@ -237,6 +424,9 @@ class AmmaViewModelTest {
         var stopped = false
         var flushCount = 0
         var enqueuedChunks = 0
+        var captureStarts = 0
+        var playbackStarts = 0
+        var lastUseMediaLoudspeaker: Boolean? = null
         private var playbackCb: ((AudioFrameMetrics, Boolean) -> Unit)? = null
 
         fun emitPlaybackMetrics(metrics: AudioFrameMetrics, playing: Boolean) {
@@ -248,10 +438,20 @@ class AmmaViewModelTest {
             onError: (String) -> Unit
         ) {
             stopped = false
+            captureStarts++
         }
 
         override fun startPlayback(onPlaybackMetrics: (AudioFrameMetrics, Boolean) -> Unit) {
+            startPlayback(useMediaLoudspeaker = false, onPlaybackMetrics = onPlaybackMetrics)
+        }
+
+        override fun startPlayback(
+            useMediaLoudspeaker: Boolean,
+            onPlaybackMetrics: (AudioFrameMetrics, Boolean) -> Unit
+        ) {
             stopped = false
+            playbackStarts++
+            lastUseMediaLoudspeaker = useMediaLoudspeaker
             playbackCb = onPlaybackMetrics
         }
 

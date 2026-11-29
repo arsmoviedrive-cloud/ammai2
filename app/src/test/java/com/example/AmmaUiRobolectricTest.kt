@@ -34,7 +34,7 @@ class AmmaUiRobolectricTest {
     val composeTestRule = createComposeRule()
 
     @Test
-    fun `idle screen displays full-screen avatar, sample Tamil greeting, Start Conversation and Upload Photo`() {
+    fun `idle screen hides welcome message card while displaying avatar, title, Start Conversation and Upload Photo`() {
         var started = false
         var settingsOpened = false
 
@@ -69,7 +69,8 @@ class AmmaUiRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("mother_avatar_canvas").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("idle_greeting_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("amma_ai_title").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("idle_greeting_card").assertDoesNotExist()
         composeTestRule.onNodeWithTag("start_conversation_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("upload_photo_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_button").assertIsDisplayed()

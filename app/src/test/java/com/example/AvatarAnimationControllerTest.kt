@@ -184,6 +184,7 @@ class AvatarAnimationControllerTest {
         assertFalse(GlbAssetLocator.hasGlbMagicHeader(byteArrayOf(0x67, 0x6C, 0x54, 0x46)))
         assertEquals("avatars/amma.glb", GlbAssetLocator.PRIMARY_ASSET_PATH)
         assertEquals("avatars/amma.glb", GlbAssetLocator.DEFAULT_ASSET_PATHS.first())
+        assertTrue(GlbAssetLocator.DEFAULT_ASSET_PATHS.contains("avatars/Amma-ai-optimized.glb"))
     }
 
     @Test

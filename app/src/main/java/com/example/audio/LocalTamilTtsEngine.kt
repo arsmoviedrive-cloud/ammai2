@@ -1,11 +1,16 @@
 package com.example.audio
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import androidx.compose.runtime.Immutable
+import com.example.data.AmmaLanguage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -135,6 +140,66 @@ object WavPcmDecoder {
         }
         return out
     }
+
+    /**
+     * RMS-aware speech loudness normalizer with smooth soft-limiting so quiet Android/Piper TTS
+     * voices play loudly, warmly, and clearly through the phone's loudspeaker without harsh clipping.
+     */
+    fun normalizeSpeechVolumePcm16(
+        pcmBytes: ByteArray,
+        targetRmsFraction: Float = 0.34f,
+        maxGain: Float = 4.2f
+    ): ByteArray {
+        val sampleCount = pcmBytes.size / 2
+        if (sampleCount == 0) return pcmBytes
+
+        val inBuf = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+        var maxAbs = 0
+        var activeSumSq = 0.0
+        var activeCount = 0
+        for (i in 0 until sampleCount) {
+            val s = inBuf.getShort(i * 2).toInt()
+            val absS = kotlin.math.abs(s)
+            if (absS > maxAbs) maxAbs = absS
+            if (absS >= 280) {
+                val norm = s / 32768.0
+                activeSumSq += norm * norm
+                activeCount++
+            }
+        }
+        // Ignore pure silence / digital noise floor
+        if (maxAbs < 250 || activeCount == 0) return pcmBytes
+
+        val activeRms = kotlin.math.sqrt(activeSumSq / activeCount.toDouble()).toFloat()
+        val rmsGain = if (activeRms > 0.005f) {
+            targetRmsFraction.coerceIn(0.18f, 0.48f) / activeRms
+        } else {
+            1.0f
+        }
+        val peakSafeGain = (Short.MAX_VALUE * 0.94f) / maxAbs.toFloat()
+        val gain = maxOf(peakSafeGain, rmsGain).coerceIn(1.0f, maxGain)
+        if (gain <= 1.03f) return pcmBytes
+
+        val out = ByteArray(pcmBytes.size)
+        val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until sampleCount) {
+            val norm = (inBuf.getShort(i * 2).toInt() / 32768.0) * gain
+            // Smooth soft-knee limiter above +/-0.82 prevents harsh clipping while preserving loudness
+            val limited = if (kotlin.math.abs(norm) <= 0.82) {
+                norm
+            } else {
+                val sign = if (norm >= 0.0) 1.0 else -1.0
+                val excess = kotlin.math.abs(norm) - 0.82
+                sign * (0.82 + 0.16 * kotlin.math.tanh(excess / 0.16))
+            }
+            val boosted = (limited * Short.MAX_VALUE)
+                .roundToInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
+            outBuf.putShort(boosted)
+        }
+        return out
+    }
 }
 
 /**
@@ -151,6 +216,7 @@ class LocalTamilTtsEngine(
 ) {
     companion object {
         private val TAMIL_LOCALE = Locale.forLanguageTag("ta-IN")
+        private val ENGLISH_IN_LOCALE = Locale.forLanguageTag("en-IN")
         private val PIPER_ENGINE_KEYWORDS = listOf("piper", "sherpa", "rhasspy", "woheller69")
         private val FEMALE_VOICE_HINTS = listOf("rasa", "female", "ta-in-x-tac", "ta-in-x-tad", "woman", "amma")
 
@@ -204,14 +270,26 @@ class LocalTamilTtsEngine(
         val preferredPiperPkg = probeInstalledPiperEngine()
         val ready = CompletableDeferred<Boolean>()
 
-        var instance: TextToSpeech? = null
         val listener = TextToSpeech.OnInitListener { status ->
             ready.complete(status == TextToSpeech.SUCCESS)
         }
-        instance = if (preferredPiperPkg != null) {
-            TextToSpeech(context.applicationContext, listener, preferredPiperPkg)
-        } else {
-            TextToSpeech(context.applicationContext, listener)
+        val instance = runCatching {
+            if (preferredPiperPkg != null) {
+                TextToSpeech(context.applicationContext, listener, preferredPiperPkg)
+            } else {
+                TextToSpeech(context.applicationContext, listener)
+            }
+        }.getOrNull()
+
+        if (instance == null) {
+            Log.w(TAG, "TextToSpeech constructor unavailable on this device")
+            engineInfo = LocalVoiceEngineInfo(
+                enginePackage = preferredPiperPkg.orEmpty(),
+                engineLabel = "Unavailable",
+                isPiperEngine = preferredPiperPkg != null,
+                isTamilAvailable = false
+            )
+            return@withContext engineInfo
         }
 
         val ok = withTimeoutOrNull(8_000L) { ready.await() } == true
@@ -236,14 +314,15 @@ class LocalTamilTtsEngine(
 
     /**
      * Synthesizes [text] into 24 kHz 16-bit mono PCM bytes so `AndroidLiveAudioEngine` and
-     * `LipSyncController` animate Amma's lips directly from the real Tamil waveform.
+     * `LipSyncController` animate Amma's lips directly from the real spoken waveform.
      * Falls back to `tts.speak(...)` if file synthesis is unavailable on the device engine.
      */
-    suspend fun synthesizeToPcm24k(text: String): ByteArray? {
+    suspend fun synthesizeToPcm24k(text: String, preferEnglish: Boolean = false): ByteArray? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return null
         ensureInitialized()
         val engine = tts ?: return null
+        applyLanguagePreference(engine, preferEnglish)
 
         val tempFile = File(context.cacheDir, "amma_local_tts_${UUID.randomUUID()}.wav")
         val utteranceId = "amma_${UUID.randomUUID()}"
@@ -284,7 +363,12 @@ class LocalTamilTtsEngine(
                     null
                 } else {
                     val wavBytes = tempFile.readBytes()
-                    WavPcmDecoder.decodeWavToPcm24kMono(wavBytes).takeIf { it.isNotEmpty() }
+                    val decoded = WavPcmDecoder.decodeWavToPcm24kMono(wavBytes)
+                    if (decoded.isEmpty()) {
+                        null
+                    } else {
+                        WavPcmDecoder.normalizeSpeechVolumePcm16(decoded)
+                    }
                 }
             } finally {
                 tempFile.delete()
@@ -295,11 +379,13 @@ class LocalTamilTtsEngine(
     /**
      * Direct speaker fallback if an OEM TTS engine does not support WAV file synthesis.
      */
-    suspend fun speakDirectly(text: String) {
+    suspend fun speakDirectly(text: String, preferEnglish: Boolean = false) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         ensureInitialized()
         val engine = tts ?: return
+        applyLanguagePreference(engine, preferEnglish)
+
         val utteranceId = "amma_direct_${UUID.randomUUID()}"
         val done = CompletableDeferred<Boolean>()
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -312,9 +398,52 @@ class LocalTamilTtsEngine(
             override fun onError(id: String?) {
                 if (id == utteranceId) done.complete(false)
             }
+
+            override fun onError(id: String?, errorCode: Int) {
+                if (id == utteranceId) done.complete(false)
+            }
         })
-        engine.speak(trimmed, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
-        withTimeoutOrNull(20_000L) { done.await() }
+        val speakParams = Bundle().apply {
+            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
+        val am = runCatching {
+            context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        }.getOrNull()
+        val focusReq = runCatching {
+            if (am != null) {
+                if (am.mode != AudioManager.MODE_NORMAL) {
+                    am.mode = AudioManager.MODE_NORMAL
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching { am.clearCommunicationDevice() }
+                }
+                AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .build()
+                    .also { am.requestAudioFocus(it) }
+            } else {
+                null
+            }
+        }.getOrNull()
+
+        try {
+            val queued = runCatching {
+                engine.speak(trimmed, TextToSpeech.QUEUE_FLUSH, speakParams, utteranceId) == TextToSpeech.SUCCESS
+            }.getOrDefault(false)
+            if (queued) {
+                withTimeoutOrNull(20_000L) { done.await() }
+            }
+        } finally {
+            if (am != null && focusReq != null) {
+                runCatching { am.abandonAudioFocusRequest(focusReq) }
+            }
+        }
     }
 
     fun stopSpeaking() {
@@ -332,9 +461,11 @@ class LocalTamilTtsEngine(
 
     private suspend fun probeInstalledPiperEngine(): String? {
         val probeReady = CompletableDeferred<Boolean>()
-        val probe = TextToSpeech(context.applicationContext) { status ->
-            probeReady.complete(status == TextToSpeech.SUCCESS)
-        }
+        val probe = runCatching {
+            TextToSpeech(context.applicationContext) { status ->
+                probeReady.complete(status == TextToSpeech.SUCCESS)
+            }
+        }.getOrNull() ?: return null
         val ok = withTimeoutOrNull(3_500L) { probeReady.await() } == true
         val piperPkg = if (ok) {
             val packages = runCatching { probe.engines.map { it.name } }.getOrDefault(emptyList())
@@ -344,6 +475,30 @@ class LocalTamilTtsEngine(
         }
         runCatching { probe.shutdown() }
         return piperPkg
+    }
+
+    private fun applyLanguagePreference(engine: TextToSpeech, preferEnglish: Boolean) {
+        if (!preferEnglish) {
+            configureTamilFemaleVoice(engine, engineInfo.enginePackage.takeIf { it.isNotBlank() })
+            return
+        }
+        val enInResult = runCatching { engine.setLanguage(ENGLISH_IN_LOCALE) }
+            .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        if (enInResult == TextToSpeech.LANG_MISSING_DATA ||
+            enInResult == TextToSpeech.LANG_NOT_SUPPORTED
+        ) {
+            runCatching { engine.setLanguage(Locale.ENGLISH) }
+        }
+        runCatching {
+            engine.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            engine.setSpeechRate(0.95f)
+            engine.setPitch(1.03f)
+        }
     }
 
     private fun configureTamilFemaleVoice(
@@ -378,8 +533,14 @@ class LocalTamilTtsEngine(
         if (bestVoice != null) {
             runCatching { engine.voice = bestVoice }
         }
-        // Slightly warm, natural maternal cadence
+        // Loud, warm media loudspeaker output with natural maternal cadence
         runCatching {
+            engine.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
             engine.setSpeechRate(0.95f)
             engine.setPitch(1.03f)
         }
@@ -399,5 +560,46 @@ class LocalTamilTtsEngine(
             isPiperEngine = isPiper,
             isTamilAvailable = isTamilSupported || bestVoice != null
         )
+    }
+}
+
+/**
+ * Speaks Amma's loving welcome greeting aloud whenever the app starts, at ₹0 cost.
+ */
+interface StartupWelcomeSpeaker {
+    suspend fun synthesizeWelcomePcm24k(text: String, language: AmmaLanguage): ByteArray?
+    suspend fun speakDirectly(text: String, language: AmmaLanguage)
+    fun stop()
+    fun shutdown()
+}
+
+/**
+ * Production ₹0 implementation of [StartupWelcomeSpeaker] backed by [LocalTamilTtsEngine].
+ */
+class LocalTtsStartupWelcomeSpeaker(
+    context: Context
+) : StartupWelcomeSpeaker {
+    private val engine by lazy { LocalTamilTtsEngine(context.applicationContext) }
+
+    override suspend fun synthesizeWelcomePcm24k(text: String, language: AmmaLanguage): ByteArray? {
+        return engine.synthesizeToPcm24k(
+            text = text,
+            preferEnglish = language == AmmaLanguage.ENGLISH
+        )
+    }
+
+    override suspend fun speakDirectly(text: String, language: AmmaLanguage) {
+        engine.speakDirectly(
+            text = text,
+            preferEnglish = language == AmmaLanguage.ENGLISH
+        )
+    }
+
+    override fun stop() {
+        engine.stopSpeaking()
+    }
+
+    override fun shutdown() {
+        engine.shutdown()
     }
 }

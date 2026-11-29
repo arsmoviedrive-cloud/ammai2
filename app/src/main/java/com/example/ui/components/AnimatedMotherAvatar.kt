@@ -113,22 +113,23 @@ fun AnimatedMotherAvatar(
                 }
             }
     ) {
-        // 1. Live GPU-Deformed Mother Photograph with Subtle 3D Perspective Head Motion
+        // 1. Live GPU-Deformed Mother Avatar with Living 3D Perspective Head Motion & Parallax
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
                     if (!isCalibrationMode) {
-                        // Gentle 3D camera perspective for organic head tilt, nod, and breathing
-                        cameraDistance = 18f * density
-                        rotationX = animState.headPitchDeg
-                        rotationY = animState.headYawDeg
+                        // Rich 3D camera perspective for natural living head turn, nod, and breathing
+                        cameraDistance = 14.5f * density
+                        rotationX = animState.headPitchDeg * 1.15f
+                        rotationY = animState.headYawDeg * 1.22f
                         rotationZ = animState.headTiltDeg
-                        // Slight zoom prevents edge gaps during head motion + gentle breath + touch bounce
-                        val breathScale = (1.045f + animState.breathingPhase * 0.005f) * animState.scaleBounce
+                        // Slight zoom prevents edge gaps during 3D parallax + gentle breath + touch bounce
+                        val breathScale = (1.055f + animState.breathingPhase * 0.006f) * animState.scaleBounce
                         scaleX = breathScale
                         scaleY = breathScale
-                        translationY = -animState.breathingPhase * 2.5f * density
+                        translationX = animState.headYawDeg * 0.85f * density
+                        translationY = -animState.breathingPhase * 2.8f * density
                     }
                 }
         ) {
@@ -151,38 +152,55 @@ fun AnimatedMotherAvatar(
             }
         }
 
-        // 2. Cinematic Golden-Hour Scrim & Reactive Voice Aura (never obscures face center)
+        // 2. Cinematic Golden-Hour Scrim, Living Lamp Bokeh Flicker & Reactive Voice Aura
         if (!isCalibrationMode) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                // Soft living golden-hour kuthuvilakku lamp warmth pulsing gently in background left
+                val lampPulse = (0.09f + (animState.breathingPhase * 0.5f + 0.5f) * 0.05f +
+                    animState.speakingEnergy * 0.06f).coerceIn(0.06f, 0.22f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            MarigoldGold.copy(alpha = lampPulse),
+                            SoftAmberGlow.copy(alpha = lampPulse * 0.35f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.14f, size.height * 0.34f),
+                        radius = size.width * 0.42f
+                    ),
+                    center = Offset(size.width * 0.14f, size.height * 0.34f),
+                    radius = size.width * 0.42f
+                )
+
                 // Top scrim for crisp status bar & top action controls
                 drawRect(
                     brush = Brush.verticalGradient(
-                        0.0f to DeepSandalwood.copy(alpha = 0.72f),
-                        0.18f to DeepSandalwood.copy(alpha = 0.28f),
-                        0.34f to Color.Transparent
+                        0.0f to DeepSandalwood.copy(alpha = 0.68f),
+                        0.16f to DeepSandalwood.copy(alpha = 0.24f),
+                        0.32f to Color.Transparent
                     )
                 )
 
                 // Bottom scrim for effortless Tamil transcript & control dock contrast
                 drawRect(
                     brush = Brush.verticalGradient(
-                        0.48f to Color.Transparent,
-                        0.72f to DeepSandalwood.copy(alpha = 0.62f),
-                        1.0f to DeepSandalwood.copy(alpha = 0.94f)
+                        0.50f to Color.Transparent,
+                        0.74f to DeepSandalwood.copy(alpha = 0.60f),
+                        1.0f to DeepSandalwood.copy(alpha = 0.92f)
                     )
                 )
 
                 // Warm ambient golden-hour rim halo responding to Amma's live voice or user mic
-                val auraAlpha = when (connectionState) {
-                    CallConnectionState.SPEAKING ->
+                val auraAlpha = when {
+                    connectionState == CallConnectionState.SPEAKING || animState.speakingEnergy > 0.05f ->
                         (0.14f + animState.speakingEnergy * 0.24f).coerceIn(0.12f, 0.38f)
-                    CallConnectionState.LISTENING ->
+                    connectionState == CallConnectionState.LISTENING ->
                         (0.08f + animState.listeningEnergy * 0.18f).coerceIn(0.06f, 0.28f)
                     else -> 0.06f
                 }
-                val auraColor = when (connectionState) {
-                    CallConnectionState.SPEAKING -> MarigoldGold
-                    CallConnectionState.LISTENING -> ListeningEmerald
+                val auraColor = when {
+                    connectionState == CallConnectionState.SPEAKING || animState.speakingEnergy > 0.05f -> MarigoldGold
+                    connectionState == CallConnectionState.LISTENING -> ListeningEmerald
                     else -> SoftAmberGlow
                 }
 

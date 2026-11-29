@@ -86,17 +86,17 @@ enum class AvatarEmotion {
  */
 @Immutable
 data class FacialLandmarks(
-    val leftEyeX: Float = 0.418f,
-    val leftEyeY: Float = 0.191f,
-    val rightEyeX: Float = 0.555f,
-    val rightEyeY: Float = 0.186f,
+    val leftEyeX: Float = 0.422f,
+    val leftEyeY: Float = 0.205f,
+    val rightEyeX: Float = 0.556f,
+    val rightEyeY: Float = 0.200f,
     val eyeWidth: Float = 0.068f,
     val mouthCenterX: Float = 0.494f,
-    val mouthCenterY: Float = 0.264f,
-    val mouthWidth: Float = 0.128f,
-    val chinY: Float = 0.308f,
+    val mouthCenterY: Float = 0.273f,
+    val mouthWidth: Float = 0.132f,
+    val chinY: Float = 0.318f,
     val skinToneArgb: Int = 0xFFD9956C.toInt(),
-    val lipToneArgb: Int = 0xFFC24A4F.toInt(),
+    val lipToneArgb: Int = 0xFFC8545B.toInt(),
     val isAiDetected: Boolean = false
 ) {
     val faceCenterX: Float get() = (leftEyeX + rightEyeX) * 0.5f

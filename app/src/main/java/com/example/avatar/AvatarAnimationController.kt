@@ -468,15 +468,19 @@ class AvatarAnimationController(
         }
 
         // 3. Apply subtle root breathing rise and gentle whole-portrait head/torso motion
-        // (Attenuated when dedicated Head/Spine bones are already driven so motion stays natural)
+        // (Attenuated when dedicated Head/Spine bones are already driven so motion stays natural;
+        // adds gentle speech-cadence nod & forward warmth when rendering a static unrigged GLB mesh)
         val rootHeadFactor = if (rig.headEntity != null) 0.22f else 0.85f
+        val isStaticSpeechMesh = !rig.hasJawBlendshape && rig.jawEntity == null
+        val staticSpeechPitchBoost = if (isStaticSpeechMesh) pose.jawOpenWeight * 2.4f else 0f
+        val staticSpeechLeanZ = if (isStaticSpeechMesh) pose.jawOpenWeight * 0.014f else 0f
         modelNode.position = Position(
             x = baseNodePosition.x,
             y = baseNodePosition.y + pose.breathingOffsetY,
-            z = baseNodePosition.z
+            z = baseNodePosition.z + staticSpeechLeanZ
         )
         modelNode.rotation = Rotation(
-            x = baseNodeRotation.x + pose.headPitchDeg * rootHeadFactor,
+            x = baseNodeRotation.x + pose.headPitchDeg * rootHeadFactor + staticSpeechPitchBoost,
             y = baseNodeRotation.y + pose.headYawDeg * rootHeadFactor,
             z = baseNodeRotation.z + pose.headRollDeg * rootHeadFactor
         )

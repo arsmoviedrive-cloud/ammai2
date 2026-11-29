@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.app.ActivityManager
+import android.content.Context
 import android.util.Log
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -82,6 +84,7 @@ import com.google.android.filament.Engine
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
 import com.google.android.filament.Skybox
+import com.google.android.filament.View
 import io.github.sceneview.Scene
 import io.github.sceneview.environment.Environment
 import io.github.sceneview.math.Position
@@ -94,6 +97,7 @@ import io.github.sceneview.rememberEnvironmentLoader
 import io.github.sceneview.rememberMainLightNode
 import io.github.sceneview.rememberModelLoader
 import io.github.sceneview.rememberNodes
+import io.github.sceneview.rememberView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
@@ -203,13 +207,32 @@ private fun Filament3DAvatarViewport(
     onSwitchToPhotoMesh: () -> Unit
 ) {
     val context = LocalContext.current
+    val supportsGlEs3 = remember(context) { deviceSupportsOpenGlEs3(context) }
     var glbBuffer by remember(modelSource) { mutableStateOf<ByteBuffer?>(null) }
-    var loadError by remember(modelSource) { mutableStateOf<String?>(null) }
-    var isReadingBuffer by remember(modelSource) { mutableStateOf(true) }
+    var loadError by remember(modelSource) {
+        mutableStateOf(
+            if (supportsGlEs3) null
+            else "This Android device does not support OpenGL ES 3.0 required for 3D Filament rendering. Switch to the 2.5D Photo Mesh fallback."
+        )
+    }
+    var isReadingBuffer by remember(modelSource) { mutableStateOf(supportsGlEs3) }
 
-    LaunchedEffect(modelSource) {
+    LaunchedEffect(modelSource, supportsGlEs3) {
+        if (!supportsGlEs3) {
+            onLoadFailure(loadError.orEmpty())
+            return@LaunchedEffect
+        }
         isReadingBuffer = true
         loadError = null
+        val compatibility = withContext(Dispatchers.IO) {
+            GlbAssetLocator.checkFilamentCompatibility(context, modelSource)
+        }
+        if (compatibility is GlbAssetLocator.GlbCompatibilityResult.Incompatible) {
+            loadError = compatibility.reason
+            onLoadFailure(compatibility.reason)
+            isReadingBuffer = false
+            return@LaunchedEffect
+        }
         val loaded = withContext(Dispatchers.IO) {
             GlbAssetLocator.readDirectByteBuffer(context, modelSource)
         }
@@ -305,12 +328,32 @@ private fun FilamentSceneSurface(
     val modelLoader = rememberModelLoader(engine)
     val environmentLoader = rememberEnvironmentLoader(engine)
 
+    // Android phone GPU optimization: configure Filament View ONCE (never inside 60 FPS recomposition)
+    // with FXAA, dynamic resolution scaling (0.75x..1.0x), and shadows/SSAO disabled.
+    val mobileOptimizedView = rememberView(engine)
+    LaunchedEffect(mobileOptimizedView) {
+        runCatching {
+            mobileOptimizedView.setShadowingEnabled(false)
+            mobileOptimizedView.antiAliasing = View.AntiAliasing.FXAA
+            mobileOptimizedView.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
+                enabled = false
+            }
+            mobileOptimizedView.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
+                enabled = true
+                minScale = 0.75f
+                maxScale = 1.0f
+                quality = View.QualityLevel.MEDIUM
+            }
+        }
+    }
+
     // Portrait studio 3-point lighting:
-    // 1. Warm soft key light (front-left elevated 30 degrees, aimed at portrait face)
+    // 1. Warm soft key light (front-left elevated 30 degrees, aimed at portrait face; no shadow map cost)
     val keyLightNode = rememberMainLightNode(engine) {
         intensity = 95_000f
         position = Position(x = -1.2f, y = 1.6f, z = 2.0f)
         lookAt(Position(x = 0f, y = 0.24f, z = 0f))
+        isShadowCaster = false
     }
 
     // 2. Procedural warm studio IBL + deep sandalwood studio skybox (no external HDR required)
@@ -446,12 +489,14 @@ private fun FilamentSceneSurface(
         Scene(
             modifier = Modifier.fillMaxSize(),
             engine = engine,
+            view = mobileOptimizedView,
             modelLoader = modelLoader,
             environmentLoader = environmentLoader,
             environment = studioEnvironment,
             mainLightNode = keyLightNode,
             cameraNode = cameraNode,
             childNodes = childNodes,
+            isOpaque = true,
             onFrame = { frameTimeNanos ->
                 if (isLifecyclePaused) return@Scene
                 val node = activeModelNode ?: return@Scene
@@ -550,6 +595,17 @@ private fun createWarmPortraitEnvironment(engine: Engine): Environment {
         indirectLight = indirectLight,
         skybox = skybox
     )
+}
+
+/**
+ * Checks whether this Android device advertises OpenGL ES 3.0+ required by Google Filament.
+ */
+private fun deviceSupportsOpenGlEs3(context: Context): Boolean {
+    return runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val version = am?.deviceConfigurationInfo?.reqGlEsVersion ?: 0x30000
+        version >= 0x30000
+    }.getOrDefault(true)
 }
 
 /**

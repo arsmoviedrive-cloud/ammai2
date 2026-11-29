@@ -14,7 +14,10 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.audio.AndroidLiveAudioEngine
 import com.example.audio.LiveAudioEngine
+import com.example.audio.LocalTtsStartupWelcomeSpeaker
+import com.example.audio.StartupWelcomeSpeaker
 import com.example.audio.VoicePitchShifter
+import com.example.audio.WavPcmDecoder
 import com.example.avatar.ActiveTouchReaction
 import com.example.avatar.AudioFrameMetrics
 import com.example.avatar.AvatarAnimationController
@@ -49,6 +52,7 @@ import com.example.data.SettingsStore
 import com.example.data.TranscriptEntry
 import com.example.data.TranscriptSpeaker
 import com.example.data.VertexAvatarSource
+import com.example.live.AmmaPersonaPrompt
 import com.example.live.CompositeLiveConversationGateway
 import com.example.live.FreeTierLocalVoiceGateway
 import com.example.live.FreeTierQuotaHandler
@@ -71,6 +75,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -98,7 +103,7 @@ data class AmmaUiState(
     val isTextComposerOpen: Boolean = false,
     val isLipSyncDebugVisible: Boolean = false,
     val isUserSpeaking: Boolean = false,
-    val talkingMode: TalkingMode = TalkingMode.REPEAT_ECHO,
+    val talkingMode: TalkingMode = TalkingMode.LIVE_AI,
     val voicePitchPreset: VoicePitchPreset = VoicePitchPreset.SWEET,
     val echoPhase: TomEchoPhase = TomEchoPhase.IDLE,
     val activeReaction: ActiveTouchReaction? = null,
@@ -136,7 +141,9 @@ class AmmaViewModel(
     private val startAnimationLoopOnInit: Boolean = true,
     private val updateChecker: AppUpdateChecker = GitHubAppUpdateChecker(),
     private val currentVersionName: String = BuildConfig.VERSION_NAME,
-    private val autoCheckUpdatesOnInit: Boolean = startAnimationLoopOnInit
+    private val autoCheckUpdatesOnInit: Boolean = startAnimationLoopOnInit,
+    private val startupWelcomeSpeaker: StartupWelcomeSpeaker? =
+        appContext?.let { LocalTtsStartupWelcomeSpeaker(it) }
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AmmaUiState(currentVersionName = currentVersionName))
@@ -174,9 +181,16 @@ class AmmaViewModel(
     @Volatile
     private var lastExternal3DLipSyncMs = 0L
 
+    @Volatile
+    private var nativeSpeechActiveUntilMs = 0L
+
+    @Volatile
+    private var isStartupWelcomeDirectSpeaking = false
+
     private var animationLoopJob: Job? = null
     private var liveEventsJob: Job? = null
     private var activeCallJob: Job? = null
+    private var startupWelcomeJob: Job? = null
     private var updateCheckJob: Job? = null
     private var hasAutoCheckedUpdates: Boolean = false
     private val transcriptIdSeq = AtomicLong(1L)
@@ -281,15 +295,46 @@ class AmmaViewModel(
                     }
 
                     is LiveSessionEvent.InputTranscriptDelta -> {
+                        if (liveGateway.managesNativeAudio) {
+                            nativeSpeechActiveUntilMs = 0L
+                            lipSyncController.onPlaybackStoppedOrInterrupted()
+                            _uiState.update { state ->
+                                if (state.connectionState == CallConnectionState.SPEAKING) {
+                                    state.copy(
+                                        connectionState = if (state.isMicMuted) {
+                                            CallConnectionState.MUTED
+                                        } else {
+                                            CallConnectionState.LISTENING
+                                        },
+                                        isAmmaSpeaking = false
+                                    )
+                                } else state
+                            }
+                        }
                         appendTranscriptDelta(TranscriptSpeaker.USER, event.text)
                     }
 
                     is LiveSessionEvent.OutputTranscriptDelta -> {
                         lipSyncController.enqueueTamilTranscriptDelta(event.text)
                         appendTranscriptDelta(TranscriptSpeaker.AMMA, event.text)
+                        if (liveGateway.managesNativeAudio &&
+                            _uiState.value.connectionState != CallConnectionState.IDLE
+                        ) {
+                            val estimatedMs = (event.text.length * 75L).coerceIn(650L, 1_800L)
+                            nativeSpeechActiveUntilMs = System.currentTimeMillis() + estimatedMs
+                            _uiState.update { state ->
+                                if (state.connectionState != CallConnectionState.IDLE) {
+                                    state.copy(
+                                        connectionState = CallConnectionState.SPEAKING,
+                                        isAmmaSpeaking = true
+                                    )
+                                } else state
+                            }
+                        }
                     }
 
                     is LiveSessionEvent.Interrupted -> {
+                        nativeSpeechActiveUntilMs = 0L
                         handleBargeInFlush()
                     }
 
@@ -328,6 +373,173 @@ class AmmaViewModel(
     }
 
     /**
+     * Called every time the app starts/opens (cold launch or returning to foreground).
+     * Automatically speaks Amma's loving welcome message aloud with real-time lip-sync
+     * without displaying any welcome message text card on screen.
+     */
+    fun onAppStarted() {
+        val speaker = startupWelcomeSpeaker ?: return
+        if (_uiState.value.connectionState != CallConnectionState.IDLE) return
+        if (startupWelcomeJob?.isActive == true) return
+
+        startupWelcomeJob = viewModelScope.launch {
+            val settings = runCatching { settingsStore.settingsFlow.first() }
+                .getOrElse { _uiState.value.settings }
+            if (_uiState.value.connectionState != CallConnectionState.IDLE) return@launch
+
+            val welcomeText = AmmaPersonaPrompt.buildStartupWelcomeMessage(
+                language = settings.language,
+                petName = settings.petName
+            )
+            performIdleSpeech(speaker = speaker, text = welcomeText, language = settings.language)
+        }
+    }
+
+    /**
+     * Speaks a playful touch-reaction phrase aloud through the full-volume media loudspeaker
+     * with real-time lip-sync whenever the user taps Amma's portrait or reaction pills while idle.
+     */
+    private fun speakTouchReaction(type: TouchReactionType) {
+        val speaker = startupWelcomeSpeaker ?: return
+        if (_uiState.value.connectionState != CallConnectionState.IDLE) return
+
+        cancelStartupWelcome(stopAudioEngine = true)
+        startupWelcomeJob = viewModelScope.launch {
+            val settings = _uiState.value.settings
+            val reactionText = if (settings.language == AmmaLanguage.ENGLISH) {
+                type.englishHint
+            } else {
+                type.tamilPhrase
+            }
+            performIdleSpeech(speaker = speaker, text = reactionText, language = settings.language)
+        }
+    }
+
+    private suspend fun performIdleSpeech(
+        speaker: StartupWelcomeSpeaker,
+        text: String,
+        language: AmmaLanguage
+    ) {
+        try {
+            if (_uiState.value.connectionState != CallConnectionState.IDLE) return
+
+            lipSyncController.enqueueTamilTranscriptDelta(text)
+
+            val pcm24k = runCatching {
+                speaker.synthesizeWelcomePcm24k(text, language)
+            }.getOrNull()
+
+            if (_uiState.value.connectionState != CallConnectionState.IDLE) return
+
+            if (pcm24k != null && pcm24k.isNotEmpty()) {
+                var playbackFinished = false
+                var sawPlaying = false
+                try {
+                    audioEngine.startPlayback(useMediaLoudspeaker = true) { metrics, playing ->
+                        latestPlaybackMetrics = metrics
+                        isAudioTrackPlaying = playing
+                        if (playing) sawPlaying = true
+                        if (sawPlaying && !playing) playbackFinished = true
+                        lipSyncController.updateAudioPlaybackState(
+                            isPlaying = playing,
+                            metrics = metrics,
+                            playbackDurationAdvanceMs = if (playing) 25L else 0L
+                        )
+                        if (_uiState.value.connectionState == CallConnectionState.IDLE) {
+                            _uiState.update { state ->
+                                if (state.connectionState == CallConnectionState.IDLE) {
+                                    state.copy(isAmmaSpeaking = playing)
+                                } else state
+                            }
+                        }
+                    }
+                    _uiState.update { state ->
+                        if (state.connectionState == CallConnectionState.IDLE) {
+                            state.copy(isAmmaSpeaking = true)
+                        } else state
+                    }
+                    audioEngine.enqueuePlaybackPcm(pcm24k)
+
+                    val expectedDurationMs =
+                        ((pcm24k.size / 2L) * 1000L / WavPcmDecoder.TARGET_SAMPLE_RATE_HZ)
+                            .coerceIn(350L, 15_000L)
+                    val deadlineMs = System.currentTimeMillis() + expectedDurationMs + 900L
+                    while (kotlin.coroutines.coroutineContext[Job]?.isActive == true &&
+                        _uiState.value.connectionState == CallConnectionState.IDLE &&
+                        !playbackFinished &&
+                        System.currentTimeMillis() < deadlineMs
+                    ) {
+                        delay(50L)
+                    }
+                } finally {
+                    if (_uiState.value.connectionState == CallConnectionState.IDLE) {
+                        audioEngine.stopAll()
+                        latestPlaybackMetrics = AudioFrameMetrics()
+                        isAudioTrackPlaying = false
+                        lipSyncController.onPlaybackStoppedOrInterrupted()
+                        _uiState.update { state ->
+                            if (state.connectionState == CallConnectionState.IDLE) {
+                                state.copy(isAmmaSpeaking = false)
+                            } else state
+                        }
+                    }
+                }
+            } else {
+                // Direct speaker fallback when OEM TTS does not support WAV file synthesis
+                isStartupWelcomeDirectSpeaking = true
+                _uiState.update { state ->
+                    if (state.connectionState == CallConnectionState.IDLE) {
+                        state.copy(isAmmaSpeaking = true)
+                    } else state
+                }
+                try {
+                    speaker.speakDirectly(text, language)
+                } finally {
+                    isStartupWelcomeDirectSpeaking = false
+                    if (_uiState.value.connectionState == CallConnectionState.IDLE) {
+                        lipSyncController.onPlaybackStoppedOrInterrupted()
+                        _uiState.update { state ->
+                            if (state.connectionState == CallConnectionState.IDLE) {
+                                state.copy(isAmmaSpeaking = false)
+                            } else state
+                        }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Idle speech skipped safely", e)
+        }
+    }
+
+    /**
+     * Stops any active startup welcome speech when the app moves to the background,
+     * so opening the app again speaks the welcome message fresh every time.
+     */
+    fun onAppStopped() {
+        cancelStartupWelcome(stopAudioEngine = true)
+    }
+
+    private fun cancelStartupWelcome(stopAudioEngine: Boolean = true) {
+        startupWelcomeJob?.cancel()
+        startupWelcomeJob = null
+        isStartupWelcomeDirectSpeaking = false
+        startupWelcomeSpeaker?.stop()
+        if (stopAudioEngine && _uiState.value.connectionState == CallConnectionState.IDLE) {
+            audioEngine.stopAll()
+            latestPlaybackMetrics = AudioFrameMetrics()
+            isAudioTrackPlaying = false
+            lipSyncController.onPlaybackStoppedOrInterrupted()
+            _uiState.update { state ->
+                if (state.connectionState == CallConnectionState.IDLE && state.isAmmaSpeaking) {
+                    state.copy(isAmmaSpeaking = false)
+                } else state
+            }
+        }
+    }
+
+    /**
      * Starts a real-time two-way voice conversation with Amma AI via Firebase AI Logic Gemini Live API.
      */
     fun startConversation() {
@@ -339,6 +551,7 @@ class AmmaViewModel(
             return
         }
 
+        cancelStartupWelcome(stopAudioEngine = true)
         activeCallJob?.cancel()
         activeCallJob = viewModelScope.launch {
             _uiState.update {
@@ -356,29 +569,7 @@ class AmmaViewModel(
 
             try {
                 val settings = _uiState.value.settings
-                audioEngine.startPlayback { metrics, playing ->
-                    latestPlaybackMetrics = metrics
-                    isAudioTrackPlaying = playing
-                    lipSyncController.updateAudioPlaybackState(
-                        isPlaying = playing,
-                        metrics = metrics,
-                        playbackDurationAdvanceMs = if (playing) 25L else 0L
-                    )
-                    if (!playing && _uiState.value.connectionState == CallConnectionState.SPEAKING) {
-                        _uiState.update { state ->
-                            if (state.connectionState == CallConnectionState.SPEAKING) {
-                                state.copy(
-                                    connectionState = if (state.isMicMuted) {
-                                        CallConnectionState.MUTED
-                                    } else {
-                                        CallConnectionState.LISTENING
-                                    },
-                                    isAmmaSpeaking = false
-                                )
-                            } else state
-                        }
-                    }
-                }
+                nativeSpeechActiveUntilMs = 0L
 
                 liveGateway.connect(
                     language = settings.language,
@@ -393,24 +584,53 @@ class AmmaViewModel(
                     )
                 )
 
-                audioEngine.startCapture(
-                    onMicChunk = { pcmBytes, metrics ->
-                        val userTalking = !_uiState.value.isMicMuted && metrics.isVoiceActive
-                        latestMicLevel = if (_uiState.value.isMicMuted) 0f else metrics.rmsNormalized
-                        isUserVoiceActive = userTalking
-                        lipSyncController.updateUserSpeechState(userTalking)
-                        updateMicVisuals(latestMicLevel, userTalking)
-                        if (pcmBytes.isNotEmpty()) {
-                            viewModelScope.launch(Dispatchers.IO) {
-                                liveGateway.sendAudioChunk(pcmBytes)
+                // When Firebase AI Logic `LiveSession.startAudioConversation()` is active,
+                // the SDK owns full-duplex AudioRecord + AudioTrack directly so we do not open
+                // a competing AndroidLiveAudioEngine microphone or speaker stream.
+                if (!liveGateway.managesNativeAudio) {
+                    audioEngine.startPlayback { metrics, playing ->
+                        latestPlaybackMetrics = metrics
+                        isAudioTrackPlaying = playing
+                        lipSyncController.updateAudioPlaybackState(
+                            isPlaying = playing,
+                            metrics = metrics,
+                            playbackDurationAdvanceMs = if (playing) 25L else 0L
+                        )
+                        if (!playing && _uiState.value.connectionState == CallConnectionState.SPEAKING) {
+                            _uiState.update { state ->
+                                if (state.connectionState == CallConnectionState.SPEAKING) {
+                                    state.copy(
+                                        connectionState = if (state.isMicMuted) {
+                                            CallConnectionState.MUTED
+                                        } else {
+                                            CallConnectionState.LISTENING
+                                        },
+                                        isAmmaSpeaking = false
+                                    )
+                                } else state
                             }
                         }
-                    },
-                    onError = { micErr ->
-                        Log.e(TAG, "Microphone error: $micErr")
-                        _uiState.update { it.copy(errorMessage = micErr) }
                     }
-                )
+
+                    audioEngine.startCapture(
+                        onMicChunk = { pcmBytes, metrics ->
+                            val userTalking = !_uiState.value.isMicMuted && metrics.isVoiceActive
+                            latestMicLevel = if (_uiState.value.isMicMuted) 0f else metrics.rmsNormalized
+                            isUserVoiceActive = userTalking
+                            lipSyncController.updateUserSpeechState(userTalking)
+                            updateMicVisuals(latestMicLevel, userTalking)
+                            if (pcmBytes.isNotEmpty()) {
+                                viewModelScope.launch(Dispatchers.IO) {
+                                    liveGateway.sendAudioChunk(pcmBytes)
+                                }
+                            }
+                        },
+                        onError = { micErr ->
+                            Log.e(TAG, "Microphone error: $micErr")
+                            _uiState.update { it.copy(errorMessage = micErr) }
+                        }
+                    )
+                }
 
                 // Warmly invite Amma to speak her loving Tamil greeting immediately upon connect
                 liveGateway.triggerOpeningGreeting(
@@ -499,8 +719,10 @@ class AmmaViewModel(
         )
         _uiState.update { it.copy(activeReaction = reaction) }
 
-        // Play gentle chime on AudioTrack when Repeat mode playback is idle or standalone
-        if (appContext != null && !isAudioTrackPlaying &&
+        // Speak Amma's warm reaction phrase aloud loudly when idle; otherwise play boosted chime
+        if (_uiState.value.connectionState == CallConnectionState.IDLE && startupWelcomeSpeaker != null) {
+            speakTouchReaction(type)
+        } else if (appContext != null && !isAudioTrackPlaying &&
             _uiState.value.connectionState != CallConnectionState.SPEAKING
         ) {
             playStandaloneReactionChime(type)
@@ -532,10 +754,11 @@ class AmmaViewModel(
                     .setTransferMode(android.media.AudioTrack.MODE_STATIC)
                     .build()
                 try {
+                    track.setVolume(android.media.AudioTrack.getMaxVolume())
                     track.write(pcm, 0, pcm.size)
                     track.play()
                     val durationMs = (pcm.size / 2) * 1000L / VoicePitchShifter.OUTPUT_RATE_HZ
-                    delay(durationMs + 60L)
+                    delay(durationMs + 120L)
                 } finally {
                     runCatching {
                         track.stop()
@@ -560,6 +783,7 @@ class AmmaViewModel(
             return
         }
 
+        cancelStartupWelcome(stopAudioEngine = true)
         activeCallJob?.cancel()
         activeCallJob = viewModelScope.launch {
             tomEchoVadRecorder.reset()
@@ -673,6 +897,7 @@ class AmmaViewModel(
      * Ends the live call cleanly, releasing microphone, speaker, and Gemini Live WebSocket resources.
      */
     fun endConversation() {
+        cancelStartupWelcome(stopAudioEngine = false)
         activeCallJob?.cancel()
         activeCallJob = null
         audioEngine.stopAll()
@@ -681,6 +906,7 @@ class AmmaViewModel(
         _lipSyncFrame.value = lipSyncController.latestFrame
         latestPlaybackMetrics = AudioFrameMetrics()
         isAudioTrackPlaying = false
+        nativeSpeechActiveUntilMs = 0L
         latestMicLevel = 0f
         isUserVoiceActive = false
 
@@ -733,6 +959,11 @@ class AmmaViewModel(
 
         val nextMuted = !state.isMicMuted
         audioEngine.setMuted(nextMuted)
+        if (liveGateway.managesNativeAudio) {
+            viewModelScope.launch {
+                liveGateway.setMicMuted(nextMuted)
+            }
+        }
         if (nextMuted) {
             latestMicLevel = 0f
             isUserVoiceActive = false
@@ -1175,6 +1406,7 @@ class AmmaViewModel(
         lipSyncController.onPlaybackStoppedOrInterrupted()
         latestPlaybackMetrics = AudioFrameMetrics()
         isAudioTrackPlaying = false
+        nativeSpeechActiveUntilMs = 0L
         isVideoSegmentPlaying = false
         finalizeOpenTranscripts()
         _uiState.update { state ->
@@ -1307,19 +1539,55 @@ class AmmaViewModel(
         val ui = _uiState.value
         val expr = ui.settings.animationExpressiveness
         val userTalkingNow = !ui.isMicMuted && isUserVoiceActive
+        val nowMs = System.currentTimeMillis()
+        val nativeSpeechActive = liveGateway.managesNativeAudio &&
+            ui.connectionState == CallConnectionState.SPEAKING &&
+            nowMs < nativeSpeechActiveUntilMs
+        if (liveGateway.managesNativeAudio &&
+            ui.connectionState == CallConnectionState.SPEAKING &&
+            nativeSpeechActiveUntilMs > 0L &&
+            nowMs >= nativeSpeechActiveUntilMs
+        ) {
+            nativeSpeechActiveUntilMs = 0L
+            _uiState.update { state ->
+                if (state.connectionState == CallConnectionState.SPEAKING) {
+                    state.copy(
+                        connectionState = if (state.isMicMuted) {
+                            CallConnectionState.MUTED
+                        } else {
+                            CallConnectionState.LISTENING
+                        },
+                        isAmmaSpeaking = false
+                    )
+                } else state
+            }
+        }
+        val syntheticSpeechActive = nativeSpeechActive ||
+            (isStartupWelcomeDirectSpeaking && ui.connectionState == CallConnectionState.IDLE)
+        val syntheticSpeechEnergy = if (syntheticSpeechActive) {
+            (0.46f + 0.24f * kotlin.math.abs(sin(elapsedTimeSec * 9.5f)) +
+                0.10f * kotlin.math.abs(sin(elapsedTimeSec * 16.2f))).coerceIn(0.25f, 0.82f)
+        } else 0f
+
         val aiPlaybackNow = isAudioTrackPlaying ||
+            syntheticSpeechActive ||
             (ui.connectionState == CallConnectionState.SPEAKING && latestPlaybackMetrics.rmsNormalized > 0.03f)
+        val effectivePlaybackAmplitude = when {
+            isAudioTrackPlaying || latestPlaybackMetrics.rmsNormalized > 0.03f -> latestPlaybackMetrics.rmsNormalized
+            syntheticSpeechActive -> syntheticSpeechEnergy
+            else -> 0f
+        }
         val listeningNow = ui.connectionState == CallConnectionState.LISTENING && !ui.isMicMuted
 
         // Step authoritative LipSyncController unless a live 3D Filament Choreographer frame just stepped it
-        val drivenBy3DFilament = (System.currentTimeMillis() - lastExternal3DLipSyncMs) < 120L
+        val drivenBy3DFilament = (nowMs - lastExternal3DLipSyncMs) < 120L
         val lipFrame = if (drivenBy3DFilament) {
             lipSyncController.latestFrame
         } else {
             lipSyncController.step(
                 deltaSec = dt,
                 expressiveness = expr,
-                overrideAmplitude = if (aiPlaybackNow) latestPlaybackMetrics.rmsNormalized else 0f,
+                overrideAmplitude = if (aiPlaybackNow) effectivePlaybackAmplitude else 0f,
                 overrideAiPlaybackActive = aiPlaybackNow,
                 overrideUserSpeaking = userTalkingNow
             ).also { frame ->
@@ -1393,7 +1661,7 @@ class AmmaViewModel(
             headPitchDeg = (idlePitch + speakNod) * expr + reactionBio.extraHeadPitchDeg,
             breathingPhase = breath,
             eyebrowLift = (smoothBrow + reactionBio.extraBrowLift).coerceIn(0f, 0.92f),
-            speakingEnergy = if (aiPlaybackNow) latestPlaybackMetrics.rmsNormalized else 0f,
+            speakingEnergy = if (aiPlaybackNow) effectivePlaybackAmplitude else 0f,
             listeningEnergy = if (listeningNow) latestMicLevel else 0f,
             blushIntensity = reactionBio.blushIntensity.coerceIn(0f, 1f),
             scaleBounce = reactionBio.scaleBounce.coerceIn(0.95f, 1.06f),
@@ -1446,7 +1714,7 @@ class AmmaViewModel(
                 } else {
                     BitmapFactory.decodeResource(
                         ctx.resources,
-                        R.drawable.img_amma_default_portrait
+                        R.drawable.img_amma_living_3d_portrait
                     )
                 }
             }.getOrNull()
@@ -1491,6 +1759,8 @@ class AmmaViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        cancelStartupWelcome(stopAudioEngine = false)
+        startupWelcomeSpeaker?.shutdown()
         animationLoopJob?.cancel()
         liveEventsJob?.cancel()
         activeCallJob?.cancel()

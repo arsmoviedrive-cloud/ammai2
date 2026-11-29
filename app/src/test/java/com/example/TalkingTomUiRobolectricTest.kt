@@ -32,7 +32,7 @@ class TalkingTomUiRobolectricTest {
 
     @Test
     fun `Talking Tom action rail triggers reactions, cycles voice pitch, and switches between Repeat and AI Mother modes`() {
-        var uiState by mutableStateOf(AmmaUiState())
+        var uiState by mutableStateOf(AmmaUiState(talkingMode = TalkingMode.REPEAT_ECHO))
 
         composeTestRule.setContent {
             AmmaAiTheme {

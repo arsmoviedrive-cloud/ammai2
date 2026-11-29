@@ -29,7 +29,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Icon
@@ -84,8 +83,9 @@ private val QuickTamilPrompts = listOf(
 )
 
 /**
- * Displays either the serene idle Tamil greeting card or the real-time streaming Tamil/English
- * live conversation transcript overlay with optional quick-prompt / text composer drawer.
+ * Displays the real-time streaming Tamil/English live conversation transcript overlay
+ * with optional quick-prompt / text composer drawer.
+ * When idle, no welcome message card is displayed on screen (Amma speaks her welcome aloud instead).
  */
 @Composable
 fun TranscriptOverlay(
@@ -104,9 +104,7 @@ fun TranscriptOverlay(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (connectionState == CallConnectionState.IDLE) {
-            IdleGreetingCard(petName = petName)
-        } else if (showTranscript) {
+        if (connectionState != CallConnectionState.IDLE && showTranscript) {
             LiveTranscriptCard(
                 transcripts = transcripts,
                 language = language,
@@ -122,86 +120,6 @@ fun TranscriptOverlay(
             exit = fadeOut() + shrinkVertically()
         ) {
             QuickMessageComposer(onSendText = onSendText)
-        }
-    }
-}
-
-@Composable
-private fun IdleGreetingCard(
-    petName: String
-) {
-    val colors = LocalAmmaColors.current
-    val strings = LocalAppStrings.current
-    val tamilTypography = LocalAmmaTamilTypography.current
-
-    val greetingTamil = if (petName.isNotBlank() && petName != "கண்ணா") {
-        "வணக்கம் $petName! எப்படி இருக்கே? சாப்பிட்டியா? என்னோட இன்னைக்கு என்ன பேசப் போற?"
-    } else {
-        stringResource(R.string.sample_greeting_tamil)
-    }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("idle_greeting_card"),
-        shape = RoundedCornerShape(26.dp),
-        color = colors.glassSurface,
-        border = BorderStroke(1.dp, colors.border)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = strings.ammaDisplayName,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.accentGlow
-                )
-                Surface(
-                    shape = CircleShape,
-                    color = colors.accent.copy(alpha = 0.16f),
-                    border = BorderStroke(0.5.dp, colors.border)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = strings.companionBadge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.accentGlow,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            Text(
-                text = "“$greetingTamil”",
-                style = tamilTypography.transcript,
-                color = colors.primaryText,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Text(
-                text = stringResource(R.string.sample_greeting_translation),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.secondaryText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }

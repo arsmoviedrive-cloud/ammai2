@@ -3,13 +3,17 @@ package com.example.audio
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.util.Log
 import com.example.avatar.AudioEnergyAnalyzer
 import com.example.avatar.AudioFrameMetrics
@@ -40,6 +44,13 @@ interface LiveAudioEngine {
     fun startPlayback(
         onPlaybackMetrics: (metrics: AudioFrameMetrics, isActivelyPlaying: Boolean) -> Unit
     )
+
+    fun startPlayback(
+        useMediaLoudspeaker: Boolean,
+        onPlaybackMetrics: (metrics: AudioFrameMetrics, isActivelyPlaying: Boolean) -> Unit
+    ) {
+        startPlayback(onPlaybackMetrics)
+    }
 
     fun enqueuePlaybackPcm(pcm24kBytes: ByteArray)
     fun flushPlayback()
@@ -77,6 +88,7 @@ class AndroidLiveAudioEngine(
     private var noiseSuppressor: NoiseSuppressor? = null
     private var previousAudioMode: Int? = null
     private var previousSpeakerphoneOn: Boolean? = null
+    private var mediaFocusRequest: AudioFocusRequest? = null
 
     private fun ensureScope(): CoroutineScope {
         val existing = audioScope
@@ -162,8 +174,21 @@ class AndroidLiveAudioEngine(
     override fun startPlayback(
         onPlaybackMetrics: (metrics: AudioFrameMetrics, isActivelyPlaying: Boolean) -> Unit
     ) {
+        startPlayback(useMediaLoudspeaker = false, onPlaybackMetrics = onPlaybackMetrics)
+    }
+
+    override fun startPlayback(
+        useMediaLoudspeaker: Boolean,
+        onPlaybackMetrics: (metrics: AudioFrameMetrics, isActivelyPlaying: Boolean) -> Unit
+    ) {
         playbackJob?.cancel()
         playbackChannel?.close()
+
+        if (useMediaLoudspeaker) {
+            requestMediaLoudspeakerFocus()
+        } else {
+            configureAudioSessionForVoice()
+        }
 
         val channel = Channel<Pair<Long, ByteArray>>(Channel.UNLIMITED)
         playbackChannel = channel
@@ -171,6 +196,7 @@ class AndroidLiveAudioEngine(
 
         playbackJob = scope.launch {
             var localTrack: AudioTrack? = null
+            var loudnessEnhancer: LoudnessEnhancer? = null
             try {
                 val minBuf = AudioTrack.getMinBufferSize(
                     OUTPUT_SAMPLE_RATE,
@@ -186,7 +212,13 @@ class AndroidLiveAudioEngine(
                     .build()
 
                 val attributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setUsage(
+                        if (useMediaLoudspeaker) {
+                            AudioAttributes.USAGE_MEDIA
+                        } else {
+                            AudioAttributes.USAGE_VOICE_COMMUNICATION
+                        }
+                    )
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
 
@@ -197,6 +229,13 @@ class AndroidLiveAudioEngine(
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
 
+                localTrack.setVolume(AudioTrack.getMaxVolume())
+                loudnessEnhancer = runCatching {
+                    LoudnessEnhancer(localTrack.audioSessionId).apply {
+                        setTargetGain(if (useMediaLoudspeaker) 650 else 450)
+                        enabled = true
+                    }
+                }.getOrNull()
                 audioTrack = localTrack
                 localTrack.play()
 
@@ -219,6 +258,10 @@ class AndroidLiveAudioEngine(
                     }
 
                     if (channel.isEmpty) {
+                        if (useMediaLoudspeaker) {
+                            // Allow hardware AudioTrack ring buffer to finish playing the final syllable
+                            delay(260L)
+                        }
                         onPlaybackMetrics(AudioFrameMetrics(), false)
                     }
                 }
@@ -228,6 +271,7 @@ class AndroidLiveAudioEngine(
                 Log.e(TAG, "AudioTrack playback error", e)
             } finally {
                 onPlaybackMetrics(AudioFrameMetrics(), false)
+                runCatching { loudnessEnhancer?.release() }
                 runCatching {
                     localTrack?.pause()
                     localTrack?.flush()
@@ -235,6 +279,9 @@ class AndroidLiveAudioEngine(
                     localTrack?.release()
                 }
                 if (audioTrack === localTrack) audioTrack = null
+                if (useMediaLoudspeaker) {
+                    abandonMediaLoudspeakerFocus()
+                }
             }
         }
     }
@@ -304,6 +351,38 @@ class AndroidLiveAudioEngine(
         if (audioRecord === localRecord) audioRecord = null
     }
 
+    private fun requestMediaLoudspeakerFocus() {
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (am.mode != AudioManager.MODE_NORMAL) {
+                am.mode = AudioManager.MODE_NORMAL
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { am.clearCommunicationDevice() }
+            }
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(attrs)
+                .build()
+            mediaFocusRequest = req
+            am.requestAudioFocus(req)
+        }.onFailure {
+            Log.w(TAG, "Could not request media audio focus", it)
+        }
+    }
+
+    private fun abandonMediaLoudspeakerFocus() {
+        val req = mediaFocusRequest ?: return
+        mediaFocusRequest = null
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            am.abandonAudioFocusRequest(req)
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun configureAudioSessionForVoice() {
         runCatching {
@@ -314,6 +393,23 @@ class AndroidLiveAudioEngine(
             }
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             // Route warm voice playback to speakerphone so the user can watch Amma's talking avatar
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val hasExternalHeadset = am.availableCommunicationDevices.any { dev ->
+                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                }
+                if (!hasExternalHeadset) {
+                    val speaker = am.availableCommunicationDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    }
+                    if (speaker != null) {
+                        am.setCommunicationDevice(speaker)
+                    }
+                }
+            }
             am.isSpeakerphoneOn = true
         }.onFailure {
             Log.w(TAG, "Could not configure AudioManager communication mode", it)
@@ -322,8 +418,12 @@ class AndroidLiveAudioEngine(
 
     @Suppress("DEPRECATION")
     private fun restoreAudioSession() {
+        abandonMediaLoudspeakerFocus()
         runCatching {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { am.clearCommunicationDevice() }
+            }
             previousAudioMode?.let { am.mode = it }
             previousSpeakerphoneOn?.let { am.isSpeakerphoneOn = it }
             previousAudioMode = null

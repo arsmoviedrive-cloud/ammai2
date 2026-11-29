@@ -1,6 +1,7 @@
 package com.example
 
 import android.graphics.Color
+import android.media.AudioManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -21,6 +22,7 @@ import com.example.viewmodel.AvatarViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC
 
         // STEP 1 (REQUIRED): Configure Firebase App Check with launch intent before any UI or ViewModel
         configureAppCheck(this, intent)
